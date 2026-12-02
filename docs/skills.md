@@ -143,6 +143,7 @@ skillhook:
 |---|---|---|---|
 | `sandbox` | `read-only` \| `workspace-write` \| `danger-full-access` | `runners.codex.sandbox` (`workspace-write`) | `-s <sandbox>` |
 | `network_access` | boolean | `runners.codex.network_access` (`true`) | `-c sandbox_workspace_write.network_access=true` (only when the sandbox is `workspace-write`). |
+| `git_write` | boolean | `runners.codex.git_write` (`true`) | `--add-dir` for the git metadata of the working directory and `add_dirs` (only when the sandbox is `workspace-write`), so git can fetch, commit and add worktrees. |
 | `profile` | string | — | `-p <profile>` (a profile from `~/.codex/config.toml`). |
 | `add_dirs` | list of paths | — | One `--add-dir` per entry, in addition to the skill and job directories. |
 | `args` | list of strings | — | Extra argv appended after `runners.codex.args`. |

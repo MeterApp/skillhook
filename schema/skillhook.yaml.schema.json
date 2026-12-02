@@ -717,6 +717,9 @@
               "network_access": {
                 "type": "boolean"
               },
+              "git_write": {
+                "type": "boolean"
+              },
               "profile": {
                 "type": "string"
               },

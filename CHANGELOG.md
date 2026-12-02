@@ -4,6 +4,11 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.19.1 (2026-12-02)
+
+- Codex jobs can use git again. Codex's `workspace-write` sandbox keeps `.git` read-only inside every writable root, so a Codex run could not fetch, commit or add a worktree ("cannot open .git/FETCH_HEAD: Operation not permitted"). Self-heal jobs that fell back to Codex on 2026-12-01 stopped there. The runner now names the git dir and git common dir of the working directory and each `add_dirs` entry as writable roots, the access the Claude runner already has; `runners.codex.git_write: false` (or a skill's `codex.git_write: false`) keeps Codex's protection.
+- Codex runs can report progress and ask a person again. With `approval_policy: never`, Codex refused the job API's MCP calls (`job_progress`, `job_ask`) as needing approval; that one server's tools are now pre-approved (`default_tools_approval_mode="approve"`).
+
 ## 0.19.0 (2026-11-28)
 
 - A config file, the cloud-managed skills' state or the `projects` list rewritten twice within a few milliseconds is no longer missed. Their caches re-read the file only when its mtime changed, and Linux stamps files from a coarse clock, so a second quick write could share the first one's mtime and the server kept serving the old content until the next change. They now compare modification and change times in nanoseconds, size and inode (`fileStamp`). CI on faster runners caught it.

@@ -45,6 +45,8 @@ export const CodexRunnerConfigSchema = z
     sandbox: CodexSandboxSchema.default("workspace-write"),
     /** Codex's workspace-write sandbox blocks network by default; webhook automations usually need it. */
     network_access: z.boolean().default(true),
+    /** Let the workspace-write sandbox write the git metadata of the checkout and add_dirs (fetch, commit, worktrees). */
+    git_write: z.boolean().default(true),
     approval_policy: z.string().default("never"),
     args: z.array(z.string()).default([]),
   })
