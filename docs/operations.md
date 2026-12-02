@@ -239,6 +239,7 @@ Once the cause is fixed (a secret pasted, a filter corrected, a skill installed)
 | `runners.codex.command` | `"codex"` | Executable or array. |
 | `runners.codex.sandbox` | `"workspace-write"` | Default `-s`. |
 | `runners.codex.network_access` | `true` | Allow network in the `workspace-write` sandbox. |
+| `runners.codex.git_write` | `true` | Let the `workspace-write` sandbox write the git metadata of the working directory and `add_dirs` (fetch, commit, worktrees). |
 | `runners.codex.approval_policy` | `"never"` | `-c approval_policy=…`. |
 | `runners.codex.args` | `[]` | Extra argv for every Codex run. |
 | `jobs.max_jobs` | `1000` | Retention. |

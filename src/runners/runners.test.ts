@@ -1,4 +1,6 @@
-import { homedir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, realpathSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { defaultConfig } from "../config.js";
@@ -200,6 +202,21 @@ describe("codex runner", () => {
     expect(joinedResume).not.toContain("--add-dir");
     expect(resumed.args[resumed.args.length - 1]).toBe("-");
     expect(resumed.cwd).toBe("/work");
+  });
+
+  it("makes the checkout's git metadata writable and pre-approves the job API's tools", () => {
+    const repo = mkdtempSync(path.join(tmpdir(), "skillhook-codex-git-"));
+    execFileSync("git", ["init", "-q", repo]);
+    const gitDir = realpathSync(path.join(repo, ".git"));
+    const agentApi = { name: "skillhook-job", command: "/usr/bin/node", args: ["/opt/cli.js"], env: { SKILLHOOK_JOB_ID: "j1" } };
+    const joined = codexRunner.build({ ...ctx("", { agentApi }), cwd: repo }).args.join(" ");
+    expect(joined).toContain(`--add-dir ${gitDir}`);
+    expect(joined).toContain('-c mcp_servers.skillhook_job.default_tools_approval_mode="approve"');
+    const off = codexRunner.build({ ...ctx("skillhook:\n  codex:\n    git_write: false"), cwd: repo }).args.join(" ");
+    expect(off).not.toContain(gitDir);
+    const fullAccess = codexRunner.build({ ...ctx("skillhook:\n  codex:\n    sandbox: danger-full-access"), cwd: repo }).args.join(" ");
+    expect(fullAccess).not.toContain(gitDir);
+    expect(codexRunner.build(ctx()).args.join(" ")).not.toContain(".git");
   });
 
   it("omits network override outside workspace-write", () => {

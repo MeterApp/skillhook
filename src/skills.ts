@@ -208,6 +208,7 @@ export const SkillhookBlockSchema = z
       .object({
         sandbox: CodexSandboxSchema.optional(),
         network_access: z.boolean().optional(),
+        git_write: z.boolean().optional(),
         profile: z.string().optional(),
         add_dirs: z.array(z.string()).optional(),
         args: z.array(z.string()).optional(),

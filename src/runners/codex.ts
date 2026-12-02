@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { expandTilde, isPlainObject } from "../util.js";
 import { commandParts, lastLines, shellQuote, uniqueDirs, type Runner, type RunnerOutcome, type StreamState } from "./types.js";
@@ -17,6 +18,28 @@ function tomlInlineTable(values: Record<string, string>): string {
 }
 
 /**
+ * The git metadata directories (`--git-dir` and `--git-common-dir`) of the repositories `dirs` are in.
+ * Codex's workspace-write sandbox keeps `.git` read-only inside every writable root, so a run could not
+ * fetch, commit or add a worktree; naming the metadata directory itself as a writable root lifts that.
+ */
+export function gitMetadataDirs(dirs: string[]): string[] {
+  const out: string[] = [];
+  for (const dir of dirs) {
+    try {
+      const lines = execFileSync("git", ["-C", dir, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 5000,
+      });
+      out.push(...lines.split("\n").map((line) => line.trim()).filter(Boolean));
+    } catch {
+      // Not a repository (or no git): nothing to add.
+    }
+  }
+  return out;
+}
+
+/**
  * Codex runner: `codex exec --json` with the prompt on stdin (`-`). Codex has no system-prompt
  * flag, so the guardrails are prepended to the prompt. The last agent message is also written
  * by Codex to `-o <file>`, which we read when the stream did not carry it.
@@ -29,6 +52,7 @@ export const codexRunner: Runner = {
     const { command, lead } = commandParts(runnerConfig.command);
     const sandbox = skillConfig.sandbox ?? runnerConfig.sandbox;
     const network = skillConfig.network_access ?? runnerConfig.network_access;
+    const gitWrite = skillConfig.git_write ?? runnerConfig.git_write;
     // `codex exec resume` continues a session; it takes no -C, -s or --add-dir, so the sandbox goes through -c.
     const args = ctx.resume
       ? [...lead, "exec", "resume", ctx.resume.sessionId, "--json", "--skip-git-repo-check", "-c", `sandbox_mode=${tomlString(sandbox)}`, "-c", `approval_policy=${tomlString(runnerConfig.approval_policy)}`, "-o", ctx.paths.lastMessagePath]
@@ -38,7 +62,10 @@ export const codexRunner: Runner = {
     if (ctx.effort) args.push("-c", `model_reasoning_effort=${tomlString(ctx.effort)}`);
     if (skillConfig.profile) args.push("-p", skillConfig.profile);
     if (!ctx.resume) {
-      for (const dir of uniqueDirs([ctx.skill.dir, ctx.jobDir, ...(skillConfig.add_dirs ?? []).map(expandTilde)])) {
+      const addDirs = (skillConfig.add_dirs ?? []).map(expandTilde);
+      // A resumed thread keeps the writable roots it started with, these included.
+      const gitDirs = sandbox === "workspace-write" && gitWrite ? gitMetadataDirs([ctx.cwd, ...addDirs]) : [];
+      for (const dir of uniqueDirs([ctx.skill.dir, ctx.jobDir, ...addDirs, ...gitDirs])) {
         if (dir !== ctx.cwd) args.push("--add-dir", dir);
       }
     }
@@ -48,6 +75,8 @@ export const codexRunner: Runner = {
     if (ctx.agentApi) {
       const key = ctx.agentApi.name.replaceAll("-", "_");
       args.push("-c", `mcp_servers.${key}.command=${tomlString(ctx.agentApi.command)}`, "-c", `mcp_servers.${key}.args=${tomlStringArray(ctx.agentApi.args)}`, "-c", `mcp_servers.${key}.env=${tomlInlineTable(ctx.agentApi.env)}`);
+      // The job API is skillhook's own: its calls must not wait for an approval that approval_policy=never refuses.
+      args.push("-c", `mcp_servers.${key}.default_tools_approval_mode="approve"`);
     }
     args.push(...runnerConfig.args, ...(skillConfig.args ?? []), "-");
     return { command, args, cwd: ctx.cwd, env: ctx.env, stdin: `${ctx.guardrails}\n\n${ctx.prompt}` };

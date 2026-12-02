@@ -128,8 +128,9 @@ codex exec --json --skip-git-repo-check \
   [-m <model>] [-c model_reasoning_effort="<effort>"] \
   [-p <codex.profile>] \
   --add-dir <skill dir> --add-dir <job dir> [--add-dir <codex.add_dirs…>] \
+  [--add-dir <git dir and git common dir of cwd and add_dirs>]   # when sandbox is workspace-write and git_write is true
   [--output-schema <job dir>/response.schema.json]   # response.mode: structured
-  [-c mcp_servers.skillhook_job.command="<node>" -c 'mcp_servers.skillhook_job.args=["<cli.js>", "mcp", "--job", "--dir", "<home>"]' -c 'mcp_servers.skillhook_job.env={ SKILLHOOK_JOB_ID = "…", … }']   # agent_api: mcp
+  [-c mcp_servers.skillhook_job.command="<node>" -c 'mcp_servers.skillhook_job.args=["<cli.js>", "mcp", "--job", "--dir", "<home>"]' -c 'mcp_servers.skillhook_job.env={ SKILLHOOK_JOB_ID = "…", … }' -c mcp_servers.skillhook_job.default_tools_approval_mode="approve"]   # agent_api: mcp
   <runners.codex.args…> <codex.args…> -
 ```
 
@@ -146,6 +147,8 @@ codex exec resume <thread id> --json --skip-git-repo-check \
 
 - The trailing `-` makes Codex read the prompt from stdin. Codex has no system-prompt flag, so the guardrails are prepended to the prompt, separated by a blank line.
 - `response: { mode: structured }` writes the skill's schema to `response.schema.json` in the job directory and passes `--output-schema`; the final agent message is then parsed as JSON into `job.response` (its `summary` becomes `job.result`) and written to `response.json` ([skills.md](skills.md#reporting-the-outcome)).
+- Codex's `workspace-write` sandbox keeps `.git` read-only inside every writable root, so `git fetch`, a commit or `git worktree add` fails with "Operation not permitted". With `git_write: true` (the default) skillhook names the repository's metadata directories (`git rev-parse --git-dir --git-common-dir` for the working directory and each `add_dirs` entry) as writable roots too, the same access the Claude runner has. `git_write: false` keeps Codex's protection.
+- The job API's tools are pre-approved (`default_tools_approval_mode="approve"` on that one server): with `approval_policy: never`, Codex would otherwise refuse each call that asks for approval.
 - Defaults: sandbox `workspace-write`, `network_access: true` (webhook automations usually need to call APIs; Codex's own default is no network in that sandbox), `approval_policy: never`.
 - `-o <file>` makes Codex write its final message to `last-message.md`; skillhook reads it when the JSON stream did not contain an `agent_message`.
 - `agent_api: mcp` (the default) configures the per-run job API server through `-c mcp_servers.skillhook_job.*` for this run only; nothing is written to `~/.codex/config.toml`.
@@ -163,6 +166,7 @@ Server-wide settings:
       "command": "codex",
       "sandbox": "workspace-write",
       "network_access": true,
+      "git_write": true,
       "approval_policy": "never",
       "args": []
     }
