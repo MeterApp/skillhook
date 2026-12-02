@@ -393,6 +393,10 @@
               "default": true,
               "type": "boolean"
             },
+            "git_write": {
+              "default": true,
+              "type": "boolean"
+            },
             "approval_policy": {
               "default": "never",
               "type": "string"
