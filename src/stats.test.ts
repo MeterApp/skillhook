@@ -35,6 +35,7 @@ describe("stats helpers", () => {
     expect(percentiles(Array.from({ length: 100 }, (_, i) => i + 1))).toMatchObject({ p50: 50, p95: 95, max: 100 });
     expect(tokensOf({ input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 7 })).toEqual({ input: 10, output: 5, cached_input: 7 });
     expect(tokensOf({ input_tokens: 12, cached_input_tokens: 3, output_tokens: 6 })).toEqual({ input: 12, output: 6, cached_input: 3 });
+    expect(tokensOf({ input_tokens: 2, cache_creation_input_tokens: 40, output_tokens: 5, cache_read_input_tokens: 7 })).toEqual({ input: 42, output: 5, cached_input: 7 });
     expect(tokensOf(undefined)).toEqual({ input: 0, output: 0, cached_input: 0 });
   });
 });

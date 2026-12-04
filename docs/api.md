@@ -503,7 +503,7 @@ Query: `since=<24h|7d|2w|ISO-8601>` (default: everything on disk, newest 5000 jo
 }
 ```
 
-`success_rate` is succeeded over finished jobs; `completion_rate` is completed plus nothing_to_do over finished jobs with a reported outcome; percentiles are nearest-rank over finished jobs (`queue_wait_ms`: creation to start). Tokens add Claude's `input_tokens` / `output_tokens` / `cache_read_input_tokens` and Codex's `input_tokens` / `output_tokens` / `cached_input_tokens`. `400 bad_request` for a `since` or `until` that does not parse.
+`success_rate` is succeeded over finished jobs; `completion_rate` is completed plus nothing_to_do over finished jobs with a reported outcome; percentiles are nearest-rank over finished jobs (`queue_wait_ms`: creation to start). Tokens add Claude's `input_tokens` plus `cache_creation_input_tokens` (input) / `output_tokens` / `cache_read_input_tokens`, for the whole session (the result event's `modelUsage`, subagents included), and Codex's `input_tokens` / `output_tokens` / `cached_input_tokens`. `400 bad_request` for a `since` or `until` that does not parse.
 
 ## Delivery record
 
