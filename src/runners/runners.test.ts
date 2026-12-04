@@ -129,6 +129,30 @@ describe("claude runner", () => {
     expect(claudeRunner.resumeCommand?.("sess-1", "/work dir")).toBe("cd '/work dir' && claude --resume sess-1");
   });
 
+  it("records the session's usage from modelUsage, subagents included, not the main agent's last turn", () => {
+    const state: StreamState = {};
+    const line = JSON.stringify({
+      type: "result", subtype: "success", is_error: false, result: "done", session_id: "sess-2", total_cost_usd: 87.5, num_turns: 11,
+      usage: { input_tokens: 20, output_tokens: 4692, cache_read_input_tokens: 540951, cache_creation_input_tokens: 58696 },
+      modelUsage: {
+        "claude-opus-5-5": { inputTokens: 1844, outputTokens: 396643, cacheReadInputTokens: 295922901, cacheCreationInputTokens: 4048499, costUSD: 87.4, contextWindow: 1000000 },
+        "claude-haiku-5-5": { inputTokens: 10, outputTokens: 7, cacheReadInputTokens: 0, cacheCreationInputTokens: 1, costUSD: 0.1 },
+      },
+    });
+    claudeRunner.onLine?.(line, state);
+    const outcome = claudeRunner.parse({ stdout: line, stderr: "", exitCode: 0, signal: null, state }, ctx());
+    expect(outcome.usage).toEqual({
+      input_tokens: 1854, output_tokens: 396650, cache_read_input_tokens: 295922901, cache_creation_input_tokens: 4048500,
+      by_model: {
+        "claude-opus-5-5": { input_tokens: 1844, output_tokens: 396643, cache_read_input_tokens: 295922901, cache_creation_input_tokens: 4048499, cost_usd: 87.4 },
+        "claude-haiku-5-5": { input_tokens: 10, output_tokens: 7, cache_read_input_tokens: 0, cache_creation_input_tokens: 1, cost_usd: 0.1 },
+      },
+    });
+    // Without modelUsage (older CLIs) the result event's usage is kept as it was.
+    const old = JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "done", usage: { input_tokens: 3 } });
+    expect(claudeRunner.parse({ stdout: old, stderr: "", exitCode: 0, signal: null, state: {} }, ctx()).usage).toEqual({ input_tokens: 3 });
+  });
+
   it("parses the auth failure Claude Code prints as an is_error result", () => {
     const line = '{"duration_api_ms":0,"stop_reason":"stop_sequence","session_id":"4e58fcad","total_cost_usd":0,"is_error":true,"num_turns":1,"subtype":"success","result":"Failed to authenticate: OAuth session expired and could not be refreshed","type":"result"}';
     const state: StreamState = {};

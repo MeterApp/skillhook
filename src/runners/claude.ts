@@ -13,6 +13,39 @@ function extractText(message: unknown): string | undefined {
   return parts.length ? parts.join("\n") : undefined;
 }
 
+const MODEL_USAGE_FIELDS = [
+  ["inputTokens", "input_tokens"],
+  ["outputTokens", "output_tokens"],
+  ["cacheReadInputTokens", "cache_read_input_tokens"],
+  ["cacheCreationInputTokens", "cache_creation_input_tokens"],
+] as const;
+
+/**
+ * The run's token usage. The result event's `usage` covers the main agent's own messages only; `modelUsage` (per
+ * model, camelCase) is the whole session, subagents included, and is what `total_cost_usd` is computed from. Use
+ * the session totals when the CLI reports them, with the per-model figures kept as `by_model`; fall back to `usage`.
+ */
+export function sessionUsage(event: Record<string, unknown>): unknown {
+  const models = event.modelUsage;
+  if (!isPlainObject(models)) return event.usage;
+  const totals: Record<string, number> = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+  const byModel: Record<string, Record<string, number>> = {};
+  for (const [model, figures] of Object.entries(models)) {
+    if (!isPlainObject(figures) || model === "__proto__") continue;
+    const entry: Record<string, number> = {};
+    for (const [from, to] of MODEL_USAGE_FIELDS) {
+      const value = figures[from];
+      if (typeof value !== "number" || !Number.isFinite(value)) continue;
+      entry[to] = value;
+      totals[to] = (totals[to] as number) + value;
+    }
+    if (typeof figures.costUSD === "number" && Number.isFinite(figures.costUSD)) entry.cost_usd = figures.costUSD;
+    byModel[model] = entry;
+  }
+  if (!Object.keys(byModel).length) return event.usage;
+  return { ...totals, by_model: byModel };
+}
+
 export function findLastResultEvent(stdout: string): Record<string, unknown> | undefined {
   const lines = stdout.split("\n");
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -111,7 +144,7 @@ export const claudeRunner: Runner = {
         result,
         sessionId: (typeof event.session_id === "string" ? event.session_id : undefined) ?? io.state.sessionId,
         costUsd: typeof event.total_cost_usd === "number" ? event.total_cost_usd : undefined,
-        usage: event.usage,
+        usage: sessionUsage(event),
         numTurns: typeof event.num_turns === "number" ? event.num_turns : undefined,
       };
       if (structured !== undefined) outcome.structuredOutput = structured;

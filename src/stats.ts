@@ -99,11 +99,14 @@ function counter<K extends string>(keys: K[]): Record<K, number> {
   return Object.fromEntries(keys.map((key) => [key, 0])) as Record<K, number>;
 }
 
-/** Claude reports `input_tokens`, `output_tokens`, `cache_read_input_tokens`; Codex `input_tokens`, `cached_input_tokens`, `output_tokens`. */
+/**
+ * Claude reports `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens` (new input
+ * written to the cache: counted as input); Codex `input_tokens`, `cached_input_tokens`, `output_tokens`.
+ */
 export function tokensOf(usage: unknown): Tokens {
   if (!isPlainObject(usage)) return { input: 0, output: 0, cached_input: 0 };
   const n = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
-  return { input: n(usage.input_tokens), output: n(usage.output_tokens), cached_input: n(usage.cache_read_input_tokens) + n(usage.cached_input_tokens) };
+  return { input: n(usage.input_tokens) + n(usage.cache_creation_input_tokens), output: n(usage.output_tokens), cached_input: n(usage.cache_read_input_tokens) + n(usage.cached_input_tokens) };
 }
 
 function addTokens(into: Tokens, more: Tokens): void {
