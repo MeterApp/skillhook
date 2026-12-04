@@ -155,7 +155,12 @@ describe("accounts: configuration and environment", () => {
     expect(stateAfterRun({ jobId: "j3", ok: false, failure: { kind: "usage_limit", message: "resets 6pm (UTC)" }, at, cooldownMinutes: 60, rateLimits: { five_hour: { status: "rejected", resets_at: "2026-10-23T14:30:00.000Z", utilization: 1 } } })).toMatchObject({ limited_until: "2026-10-23T14:30:00.000Z" });
     expect(stateAfterRun({ jobId: "j4", ok: false, failure: { kind: "auth", message: "Failed to authenticate" }, at, cooldownMinutes: 60 })).toMatchObject({ last_failure: { kind: "auth" } });
     expect(stateAfterRun({ jobId: "j5", ok: false, failure: { kind: "crash" }, at, cooldownMinutes: 60 })).toEqual({ last_used_at: at, last_job: "j5" });
-    expect(usageFromRun({ usage: { fetched_at: "x", windows: [{ id: "seven_day", label: "weekly", used_percent: 20 }] } }, { five_hour: { utilization: 0.314, resets_at: "2026-10-23T14:00:00Z" } }, at)).toEqual({ usage: { fetched_at: at, windows: [{ id: "seven_day", label: "weekly", used_percent: 20 }, { id: "five_hour", label: "5h", used_percent: 31.4, resets_at: "2026-10-23T14:00:00Z" }] } });
+    expect(usageFromRun({ usage: { fetched_at: "x", windows: [{ id: "seven_day", label: "weekly", used_percent: 20 }] } }, { five_hour: { utilization: 0.314, resets_at: "2026-10-23T14:00:00Z" } }, at)).toEqual({ usage: { fetched_at: at, windows: [{ id: "seven_day", label: "weekly", used_percent: 20 }, { id: "five_hour", label: "5h", used_percent: 31.4, resets_at: "2026-10-23T14:00:00Z", window_minutes: 300 }] } });
+    // Both windows of a rejected run replace what an earlier reading said (a setup-token login has no other source).
+    const stale = { usage: { fetched_at: "x", windows: [{ id: "five_hour", label: "5h", used_percent: 99, resets_at: "2026-10-23T08:00:00Z", window_minutes: 300 }, { id: "seven_day", label: "weekly", used_percent: 95, window_minutes: 10_080 }] } };
+    const rejected = { five_hour: { utilization: 1, resets_at: "2026-10-23T14:00:00.000Z", status: "rejected" }, seven_day: { utilization: 0.1, resets_at: "2026-10-28T12:00:00.000Z", status: "allowed" } };
+    expect(usageFromRun(stale, rejected, at)).toEqual({ usage: { fetched_at: at, windows: [{ id: "five_hour", label: "5h", used_percent: 100, resets_at: "2026-10-23T14:00:00.000Z", window_minutes: 300 }, { id: "seven_day", label: "weekly", used_percent: 10, resets_at: "2026-10-28T12:00:00.000Z", window_minutes: 10_080 }] } });
+    expect(stateAfterRun({ jobId: "j6", ok: false, failure: { kind: "usage_limit", message: "You've hit your 5-hour limit" }, at, cooldownMinutes: 60, rateLimits: rejected })).toMatchObject({ limited_until: "2026-10-23T14:00:00.000Z" });
     expect(usageFromRun({}, undefined)).toEqual({});
   });
 
@@ -223,8 +228,9 @@ function setup(accounts: Record<string, unknown>, extra: Record<string, unknown>
   const registry = new SkillRegistry(paths.skillsDir);
   const secrets = () => ({ ...ENV, ...Object.fromEntries(Object.entries(readEnv(paths.envFile))) });
   const readiness = new ReadinessCache({ config: () => config, env: () => baseRunEnv({ secrets: secrets(), processEnv: ENV }), secrets, ttlMs: () => 0 });
-  const queue = new JobQueue({ store, config, registry, secrets, fileSecrets: secrets, logger: silentLogger, readiness, processEnv: ENV });
-  return { paths, config, store, registry, queue, dir: (name: string) => getAccount(config, paths.home, name)!.dir };
+  const events = new Events(silentLogger);
+  const queue = new JobQueue({ store, config, registry, secrets, fileSecrets: secrets, logger: silentLogger, readiness, processEnv: ENV, events });
+  return { paths, config, store, registry, queue, events, dir: (name: string) => getAccount(config, paths.home, name)!.dir };
 }
 
 function readEnv(file: string): Record<string, string> {
@@ -292,7 +298,9 @@ describe("accounts: session affinity", () => {
 
 describe("accounts: the queue picks, fails over and remembers", () => {
   it("runs as the pool's first usable account, skipping a logged-out one before the run", async () => {
-    const { paths, config, store, registry, queue, dir } = setup({ a: { runner: "claude" }, b: { runner: "claude" } });
+    const { paths, config, store, registry, queue, events, dir } = setup({ a: { runner: "claude" }, b: { runner: "claude" } });
+    const updates: { account: string; reason: string }[] = [];
+    events.on("account.updated", ({ data }) => updates.push({ account: data.account, reason: data.reason }));
     writeFileSync(path.join(dir("a"), "logged-out"), "");
     const record = path.join(paths.home, "record.json");
     writeSkill(paths, "pooled", `description: Pooled.\nskillhook:\n  account: [a, b]\n  env: [FAKE_CLAUDE_RECORD]\n  auth:\n    type: none`);
@@ -309,9 +317,11 @@ describe("accounts: the queue picks, fails over and remembers", () => {
     expect(recorded.env.ANTHROPIC_API_KEY).toBeUndefined();
     expect(recorded.env.SKILLHOOK_ACCOUNT).toBe("b");
     expect(done?.resume_command).toContain("skillhook accounts exec b -- claude --resume");
-    // What the run taught: used, succeeded, and the 5h window from its rate-limit notice.
+    // What the run taught: used, succeeded, and both windows from its rate-limit notice.
     const state = new AccountStateStore(paths.jobsDir).get("b");
-    expect(state).toMatchObject({ last_job: job.id, last_success_at: expect.any(String), usage: { windows: [{ id: "five_hour", used_percent: 31 }] } });
+    expect(state).toMatchObject({ last_job: job.id, last_success_at: expect.any(String), usage: { windows: [{ id: "five_hour", used_percent: 31 }, { id: "seven_day", used_percent: 17 }] } });
+    // ...and says so, so the cloud gets the run's windows without waiting for a usage poll.
+    expect(updates).toEqual([{ account: "b", reason: "usage" }]);
     expect(store.list({ account: "b" }).map((j) => j.id)).toEqual([job.id]);
     await queue.shutdown();
   });

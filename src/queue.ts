@@ -475,11 +475,13 @@ export class JobQueue extends EventEmitter {
       const before: AccountState = this.accountStates.get(job.account);
       const ok = attempt.status === "succeeded";
       const failure = attempt.failure && (attempt.status === "failed" || attempt.status === "timed_out") ? attempt.failure : undefined;
-      const state = this.accountStates.update(job.account, { ...stateAfterRun({ jobId: job.id, ok, failure, cooldownMinutes: this.deps.config.account_policy.limited_cooldown_minutes, rateLimits: attempt.rateLimits }), ...usageFromRun(before, attempt.rateLimits) });
-      const reason = failure?.kind === "usage_limit" ? "limited" : failure?.kind === "auth" ? "auth_failed" : ok && (before.limited_until || before.last_failure) ? "recovered" : undefined;
+      const usage = usageFromRun(before, attempt.rateLimits);
+      const state = this.accountStates.update(job.account, { ...stateAfterRun({ jobId: job.id, ok, failure, cooldownMinutes: this.deps.config.account_policy.limited_cooldown_minutes, rateLimits: attempt.rateLimits }), ...usage });
+      // A run's windows are news too: for a `claude setup-token` account they are the only reading there is.
+      const reason = failure?.kind === "usage_limit" ? "limited" : failure?.kind === "auth" ? "auth_failed" : ok && (before.limited_until || before.last_failure) ? "recovered" : usage.usage ? "usage" : undefined;
       if (ok && before.last_failure) this.accountStates.update(job.account, { last_failure: undefined });
       if (reason) {
-        this.deps.logger.warn(`account ${reason.replace("_", " ")}`, { job: job.id, account: job.account, ...(state.limited_until ? { until: state.limited_until } : {}) });
+        if (reason !== "usage") this.deps.logger.warn(`account ${reason.replace("_", " ")}`, { job: job.id, account: job.account, ...(state.limited_until ? { until: state.limited_until } : {}) });
         this.events.emit("account.updated", { account: job.account, reason, state: this.accountStates.get(job.account) });
       }
     } catch (error) {

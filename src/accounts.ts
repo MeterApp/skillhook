@@ -407,7 +407,7 @@ export function parseLimitReset(message: string | undefined, now = new Date()): 
 /** Claude Code's `rate_limit_event` notices of one run, by window type (`five_hour`, `seven_day`, `seven_day_opus`, …). */
 export type RunRateLimits = Record<string, { utilization?: number; resets_at?: string; status?: string }>;
 
-const RUN_WINDOW_LABELS: Record<string, string> = { five_hour: "5h", seven_day: "weekly", seven_day_opus: "weekly (Opus)", seven_day_sonnet: "weekly (Sonnet)" };
+const RUN_WINDOW_LABELS: Record<string, string> = { five_hour: "5h", seven_day: "weekly", seven_day_opus: "weekly (Opus)", seven_day_sonnet: "weekly (Sonnet)", seven_day_overage_included: "weekly (with extra usage)" };
 
 /** The windows a run reported, merged over what was known (a run only mentions the windows it touched). */
 export function usageFromRun(before: AccountState, rateLimits: RunRateLimits | undefined, at = nowIso()): Partial<Record<keyof AccountState, unknown>> {
@@ -417,7 +417,8 @@ export function usageFromRun(before: AccountState, rateLimits: RunRateLimits | u
   for (const [id, info] of reported) {
     // The event says 0–1; the usage report says 0–100.
     const used_percent = Math.round((info.utilization as number) * 1000) / 10;
-    const window: UsageWindow = { id, label: RUN_WINDOW_LABELS[id] ?? id.replaceAll("_", " "), used_percent, ...(info.resets_at ? { resets_at: info.resets_at } : {}) };
+    const window_minutes = id === "five_hour" ? 300 : id.startsWith("seven_day") ? 10_080 : undefined;
+    const window: UsageWindow = { id, label: RUN_WINDOW_LABELS[id] ?? id.replaceAll("_", " "), used_percent, ...(info.resets_at ? { resets_at: info.resets_at } : {}), ...(window_minutes ? { window_minutes } : {}) };
     const index = windows.findIndex((w) => w.id === id);
     if (index >= 0) windows[index] = { ...windows[index], ...window };
     else windows.push(window);
