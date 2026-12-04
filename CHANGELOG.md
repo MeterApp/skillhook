@@ -4,6 +4,8 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.21.0 (2026-12-04)
+
 - **`skillhook projects check [dir] [--strict]`** checks a repository's `skillhook.yaml` where it is written, without a server, a home or secrets, so it runs in CI, in a pre-commit hook and for an agent that just edited the file. It exits 1 on what the server would refuse to load, and with `--strict` on setups that load but fail later: a script a `run:` names that is not in the repository, a `cwd` or command that spells out one person's home directory, a webhook with `auth: none` that `allow_ips` does not limit to `localhost`. The plugin's authoring skill has the checklist to follow before committing the file. docs/projects.md shows the CI job.
 - A new `memory` health check (macOS and Linux) shows the swap in use and the three processes holding the most memory. It fails when the swap reaches 40% of the RAM (on Linux also when 90% of its fixed swap is used), and macOS's on-demand swap files are not mistaken for a full swap. A Mac mini serving many hooks ran for two weeks with 27 of 28 GB of swap used, because `fseventsd` grew to 28 GiB. The machine paged constantly and every process stalled, the server included. Skillhook Cloud raises a `health_failing` alert on the check.
 - `serve` now notices when its event loop could not run for 2 s or more. Each such stall is logged as `server was blocked` with its length. The new `responsiveness` health check fails after a stall of 10 s or more: such a stall outlasts what senders such as GitHub wait, and schedules fire late. On that Mac mini, stalls of 15 s or more happened 182 times in ten days, the longest 261 s.
