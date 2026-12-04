@@ -12,7 +12,7 @@ import { FAKE_CLAUDE, FAKE_CODEX, tempHome, writeConfigFile, writeEnv, writeSkil
 import type { WebhookEvent } from "./payload.js";
 
 const NO_NET = { SKILLHOOK_NO_UPDATE_CHECK: "1" };
-const OFFLINE = { env: NO_NET, network: false, exposure: false, service: false } as const;
+const OFFLINE = { env: NO_NET, network: false, exposure: false, service: false, memory: async () => undefined } as const;
 
 function home(): Paths {
   const paths = tempHome("skillhook-health-");

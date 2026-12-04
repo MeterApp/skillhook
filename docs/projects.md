@@ -220,6 +220,29 @@ hooks:
 
 A `skill:` hook inherits its SKILL.md's schedule; `schedule: false` on the hook cancels it. Fields, catch-up and overlap policies, the payload a scheduled run gets, and `skillhook schedules`: [schedules.md](schedules.md).
 
+## Checking the file before it is committed
+
+`skillhook projects check [dir] [--strict] [--json]` reads the repository's `skillhook.yaml` where it is written and needs nothing else: no server, no home, no secrets, no linked machine. It exits 1 on anything the server would refuse to load (invalid YAML or keys, a hook that does not compile, an undeclared `@skill`, a declared skill whose SKILL.md is missing or misnamed). With `--strict` it also exits 1 on setups that load but fail later:
+
+- a script a `run:` names (`$SKILLHOOK_SKILL_DIR/…`, or a relative path when the hook runs in the repository) that is not in the repository;
+- a `cwd` or a command that spells out one person's home directory (`/Users/<name>/…`, `/home/<name>/…`), which exists on no other machine;
+- a webhook with `auth: none` that `allow_ips` does not limit to `localhost`.
+
+Run it in CI and in a pre-commit hook, so the next edit, a person's or an agent's, is checked before it reaches the machines:
+
+```yaml
+# .github/workflows/skillhook.yml
+on: { pull_request: { paths: [skillhook.yaml, ".claude/skills/**"] } }
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: npx -y @meterapp/skillhook projects check --strict
+```
+
+`skillhook skills validate` is the machine-side counterpart: it adds what only the machine knows (secrets set, names shadowed by another source).
+
 ## Linking
 
 ```bash

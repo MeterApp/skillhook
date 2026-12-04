@@ -61,6 +61,7 @@ Projects (a repository's skillhook.yaml: webhook name → shell command, SKILL.m
   link <remote> [--into DIR] [--no-refresh]               Clone github:owner/repo or a Git URL into <home>/repos, link it and keep it current
   projects [list] | init [dir] [--force]                  List linked projects and their hooks; write a starter skillhook.yaml and link it
   projects init [dir] --template company                  Write a whole operating loop: issue, Sentry, daily and health hooks with their skills
+  projects check [dir] [--strict]                         Check a skillhook.yaml before committing it (no server or secrets; for CI and pre-commit)
 
 Running
   run <skill> [--payload JSON|@file|-] [--header "K: v"]... [--runner R] [--model M] [--effort E] [--account A] [--cwd DIR] [--wait S] [--dry-run]
