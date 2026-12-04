@@ -14,7 +14,7 @@ export interface InboundRequest {
 
 export type AuthOutcome =
   | { ok: true; deliveryId?: string }
-  | { ok: false; status: 401 | 403 | 503; code: string; reason: string };
+  | { ok: false; status: 401 | 403 | 408 | 503; code: string; reason: string };
 
 /** Constant-time comparison that does not leak length (compares SHA-256 digests). */
 export function safeEqual(a: string | Buffer, b: string | Buffer): boolean {
@@ -23,7 +23,7 @@ export function safeEqual(a: string | Buffer, b: string | Buffer): boolean {
   return timingSafeEqual(da, db);
 }
 
-function fail(status: 401 | 403 | 503, code: string, reason: string): AuthOutcome {
+function fail(status: 401 | 403 | 408 | 503, code: string, reason: string): AuthOutcome {
   return { ok: false, status, code, reason };
 }
 
@@ -118,6 +118,10 @@ export function parseAuthorizationScheme(headerValue: string | undefined, scheme
 const BASE64_RE = /^[A-Za-z0-9+/=]+$/;
 
 export function verifyRequest(auth: NormalizedAuth, secrets: Secrets, req: InboundRequest): AuthOutcome {
+  if (auth.allow_ips && auth.allow_ips.length > 0 && req.ip === "unknown") {
+    // The peer hung up before the server read its address: the server was blocked longer than the caller waited.
+    return fail(408, "client_gone", "the caller hung up before the server could read its address (the server was blocked)");
+  }
   if (auth.allow_ips && auth.allow_ips.length > 0 && !ipMatches(req.ip, auth.allow_ips)) {
     return fail(403, "ip_not_allowed", "source address is not allowed for this skill");
   }

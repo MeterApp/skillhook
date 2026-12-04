@@ -76,7 +76,17 @@ hooks:
     model: haiku
 ```
 
-Each hook is exactly one of `run` / `skill` / `prompt` plus any key of the table above. A top-level `skills:` map (`name: path`, or `name: { path }`) declares the skills the repository owns; every entry is checked whether a hook uses it or not, and `skill: "@name"` refers to one. Differences from a skill directory: `cwd` defaults to the repository (a relative `cwd` is resolved against it), the default secret is `SKILLHOOK_SECRET_<HOOK>`, and keys on a `skill:` hook replace the same keys of the SKILL.md's block (so one SKILL.md can back several hooks with different filters). `run` commands read the payload from stdin or `$SKILLHOOK_PAYLOAD_PATH`; never build the command line from payload data. Scaffold with `skillhook projects init` (MCP `link_project` with `init: true`), check with `skillhook skills validate`, test with `skillhook run <hook> --payload … --dry-run` like any skill. Secrets are named in the file and set per machine with `skillhook secret set`. Reference: docs/projects.md.
+Each hook is exactly one of `run` / `skill` / `prompt` plus any key of the table above. A top-level `skills:` map (`name: path`, or `name: { path }`) declares the skills the repository owns; every entry is checked whether a hook uses it or not, and `skill: "@name"` refers to one. Differences from a skill directory: `cwd` defaults to the repository (a relative `cwd` is resolved against it), the default secret is `SKILLHOOK_SECRET_<HOOK>`, and keys on a `skill:` hook replace the same keys of the SKILL.md's block (so one SKILL.md can back several hooks with different filters). `run` commands read the payload from stdin or `$SKILLHOOK_PAYLOAD_PATH`; never build the command line from payload data. Scaffold with `skillhook projects init` (MCP `link_project` with `init: true`), check with `skillhook projects check --strict` in the repository (no server or secrets needed) and `skillhook skills validate` on the machine, test with `skillhook run <hook> --payload … --dry-run` like any skill. Secrets are named in the file and set per machine with `skillhook secret set`. Reference: docs/projects.md.
+
+### Before committing a `skillhook.yaml`
+
+The mistakes that reach production most often, each caught here instead:
+
+1. `skillhook projects check --strict` passes: every hook compiles, every `@skill` exists, every script a `run:` names is in the repository, no `cwd` or command spells out one person's home directory (use `~/…` or `$SKILLHOOK_SKILL_DIR/…`), and no webhook has `auth: none` unless `allow_ips` limits it to `localhost`. Add it to the repository's CI or pre-commit hook so the next edit is checked too.
+2. The auth matches the sender: the provider's preset (`github`, `sentry`, `stripe`, `slack`, `standard-webhooks`) when there is one, a bearer token for your own scripts. A local script that posts to a hook sends the same secret the hook names, and retries on failure, so a busy machine does not lose its message.
+3. Every secret the file names is set on each machine that links it (`skillhook skills validate` there), and given to the sender, before the provider's webhook is switched on.
+4. A scheduled hook nobody posts to has `webhook: false`, so it needs no secret.
+5. A hook another machine already serves under the same name is renamed: a home skill shadowing a project hook stops both from loading.
 
 ## Auth presets and what each verifies
 

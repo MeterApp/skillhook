@@ -1390,7 +1390,7 @@ describe("cli", () => {
       update: [[], ["--install"], ["--refresh"]],
       link: [[], [unlinked]],
       unlink: [[linked]],
-      projects: [[], ["list"], ["init", path.join(home.home, "fresh")], ["add", unlinked], ["remove", linked]],
+      projects: [[], ["list"], ["init", path.join(home.home, "fresh")], ["add", unlinked], ["remove", linked], ["check", linked]],
       schedules: [[], ["list"], ["next", "tick"], ["run", "tick"], ["pause", "tick"], ["resume", "tick"]],
     };
     for (const name of Object.keys(lines)) expect(COMMANDS, name).toHaveProperty(name);

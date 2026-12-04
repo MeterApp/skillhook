@@ -29,6 +29,8 @@ import { probeClaude, probeCodex, type ClaudeProbe, type CodexProbe } from "./to
 import { autoUpdateEnabled, checkForUpdate, detectInstall, lastInstall, registryUrl, releaseNotesUrl, updateChecksDisabled, updateStatusFromCache } from "./update.js";
 import { displayPath, errorMessage, isDirectory } from "./util.js";
 import { VERSION } from "./version.js";
+import { responsivenessCheck, type StallSummary } from "./loop-monitor.js";
+import { memoryCheck, readMemory, type MemoryFacts } from "./memory.js";
 
 export type CheckStatus = "ok" | "warn" | "fail" | "skip";
 export type HealthGroup = "system" | "skillhook" | "runners" | "tools" | "skills" | "exposure";
@@ -81,7 +83,9 @@ export interface HealthOptions {
   /** Read systemd lingering (tests). Default: `loginctl show-user`. */
   linger?: () => Promise<"yes" | "no" | "unknown">;
   /** Facts of the server this runs inside, instead of probing it over HTTP. */
-  live?: () => { started_at: string; queue: { running: number; queued: number } };
+  live?: () => { started_at: string; queue: { running: number; queued: number }; stalls?: StallSummary };
+  /** Swap and the processes holding the most memory. Default: `sysctl`/`/proc/meminfo` and `ps`. */
+  memory?: () => Promise<MemoryFacts | undefined>;
   /** For the slow probes (`claude mcp list` connects to every server, `codex doctor`). Default 20 s. */
   timeoutMs?: number;
   /** The cloud link of the server this runs inside. */
@@ -202,6 +206,11 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
     check("system", "disk", free < DISK_FAIL_BYTES ? "fail" : free < DISK_WARN_BYTES ? "warn" : "ok", `${gib(free)} GiB free of ${gib(total)} GiB for ${paths.home}`, free < DISK_WARN_BYTES ? "free some space; jobs write their transcripts and artifacts under the skillhook home" : undefined, { free_bytes: free, total_bytes: total });
   } catch (error) {
     check("system", "disk", "skip", `could not read free space: ${errorMessage(error)}`);
+  }
+  const memory = await (options.memory ?? readMemory)().catch(() => undefined);
+  if (memory) {
+    const row = memoryCheck(memory);
+    check("system", "memory", row.status, row.detail, row.hint, { swap_total_bytes: memory.swap_total_bytes, swap_used_bytes: memory.swap_used_bytes, ...(memory.available_bytes !== undefined ? { available_bytes: memory.available_bytes } : {}), top: memory.top });
   }
 
   // skillhook: home, config, version
@@ -517,6 +526,10 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
     serverRunning = true;
     linkStatus = options.cloud?.() ?? null;
     check("skillhook", "server", "ok", `this server (v${VERSION}), up ${formatUptime((Date.now() - Date.parse(live.started_at)) / 1000)}, ${live.queue.running} running / ${live.queue.queued} queued`, undefined, { base_url: baseUrl, started_at: live.started_at, queue: live.queue });
+    if (live.stalls) {
+      const row = responsivenessCheck(live.stalls);
+      check("skillhook", "responsiveness", row.status, row.detail, row.hint, { ...live.stalls });
+    }
   } else if (config) {
     const running = await findRunningServer(paths);
     const baseUrl = running?.baseUrl ?? localBaseUrl({ host: config.host, port: config.port });

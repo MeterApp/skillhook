@@ -23,6 +23,7 @@ import { VERSION } from "../version.js";
 import { DaemonSentry } from "../sentry.js";
 import { installDaemonErrorReporting } from "../daemon-errors.js";
 import { bool, num, str, type Ctx } from "./shared.js";
+import { LoopMonitor } from "../loop-monitor.js";
 
 export const SERVE_USAGE = `Usage: skillhook serve [--port N] [--host H] [--log-level debug|info|warn|error] [--pretty]
 
@@ -68,7 +69,9 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
   const accounts = new AccountWatch({ config, paths: ctx.paths, events, logger, readiness, registry, store, secrets, baseEnv: () => baseRunEnv({ secrets: secrets(), fileSecrets: readEnvFile(ctx.paths.envFile), processEnv: ctx.io.env }) });
   const startedAt = new Date().toISOString();
   let link: CloudLink | undefined;
-  const health = new HealthCache(ctx.paths, { ttlMs: () => config.health.cache_seconds * 1000, options: () => ({ env: ctx.io.env, timeoutMs: config.health.probe_timeout_seconds * 1000, live: () => ({ started_at: startedAt, queue: queue.stats() }), cloud: () => link?.status() }), events });
+  // A stall is the whole server waiting (usually the host paging): say so in the log and in the health report.
+  const loop = new LoopMonitor({ onStall: (stall) => logger.warn("server was blocked", { ms: stall.ms, since: stall.at }) });
+  const health = new HealthCache(ctx.paths, { ttlMs: () => config.health.cache_seconds * 1000, options: () => ({ env: ctx.io.env, timeoutMs: config.health.probe_timeout_seconds * 1000, live: () => ({ started_at: startedAt, queue: queue.stats(), stalls: loop.summary() }), cloud: () => link?.status() }), events });
   let shuttingDown = false;
   let removeFatalHandlers = () => {};
   const stop = async (reason: string, options: { force: boolean; waitSeconds: number }) => {
@@ -85,6 +88,7 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
     events.emit("server.stopping", { reason, running: queue.stats().running });
     scheduler.stop();
     accounts.stop();
+    loop.stop();
     server.close();
     await link?.stop(reason);
     queue.preservePendingOrder();
@@ -117,6 +121,7 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
   if (recovered.interrupted.length) logger.warn("marked jobs interrupted from a previous run", { jobs: recovered.interrupted.map((j) => j.id) });
   for (const job of recovered.queued) queue.enqueue(job);
   accounts.start();
+  loop.start();
 
   await new Promise<void>((resolve, reject) => {
     const onStartupError = (error: Error) => { scheduler.stop(); accounts.stop(); reject(error); };
