@@ -413,7 +413,7 @@ A `text/event-stream` of the server's event bus. Each message carries `id` (the 
 | `health.changed` | `{report, changed}`: a fresh health report whose checks differ from the previous one of the same flavour (`changed` lists `{name, from, to}`; the first report of a flavour has `from: null`) |
 | `runners.changed` | `{runner, readiness, previous?}`: a runner became usable or stopped being so (installed, logged in), as the readiness check sees it |
 | `account.changed` | `{account, runner, readiness, previous?}`: an account became usable or stopped being so (logged in, logged out, expired, token missing), as the readiness check before jobs (and `serve` at start) sees it |
-| `account.updated` | `{account, reason: limited\|recovered\|auth_failed\|usage, state}`: a run hit a usage limit or failed to authenticate, the account works again, or its usage windows were read; `state` is its entry of `jobs/.accounts.json` |
+| `account.updated` | `{account, reason: limited\|recovered\|auth_failed\|usage, state}`: a run hit a usage limit or failed to authenticate, the account works again, or its usage windows were read (by a usage probe, or from a Claude Code run's rate-limit notice); `state` is its entry of `jobs/.accounts.json` |
 | `config.changed` | `{changed, applied, restart_required, pending_restart, config}`: `skillhook.json` was re-read; `applied` took effect now, `restart_required` at the next start |
 
 ```bash

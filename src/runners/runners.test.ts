@@ -5,7 +5,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { defaultConfig } from "../config.js";
 import { parseSkillDocument } from "../skills.js";
-import { claudeRunner } from "./claude.js";
+import { claudeRunner, rateLimitWindows } from "./claude.js";
 import { codexRunner } from "./codex.js";
 import { buildRunEnv, claudeConfigDir, mergedPath, probeEnv } from "./env.js";
 import { shellRunner } from "./shell.js";
@@ -151,6 +151,22 @@ describe("claude runner", () => {
     // Without modelUsage (older CLIs) the result event's usage is kept as it was.
     const old = JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "done", usage: { input_tokens: 3 } });
     expect(claudeRunner.parse({ stdout: old, stderr: "", exitCode: 0, signal: null, state: {} }, ctx()).usage).toEqual({ input_tokens: 3 });
+  });
+
+  it("reads every usage window of a rate_limit_event, as a setup-token login's rejected run reports them", () => {
+    // Captured from Claude Code 2.1.330 with a `claude setup-token` login that had used up its weekly window.
+    const line = '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1796756400,"rateLimitType":"seven_day","overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0,"resetsAt":1796421000,"status":"allowed"},"seven_day":{"utilization":1,"resetsAt":1796756400,"status":"rejected","surpassedThreshold":1}}},"uuid":"62debace","session_id":"3b373a62"}';
+    const state: StreamState = {};
+    claudeRunner.onLine?.(line, state);
+    expect(state.rateLimits).toEqual({
+      five_hour: { utilization: 0, resets_at: "2026-12-04T21:50:00.000Z", status: "allowed" },
+      seven_day: { utilization: 1, resets_at: "2026-12-08T19:00:00.000Z", status: "rejected" },
+    });
+    // A later notice that names a window without figures keeps the figures already read.
+    claudeRunner.onLine?.(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", resetsAt: 1796421000 } }), state);
+    expect(state.rateLimits?.five_hour).toEqual({ utilization: 0, resets_at: "2026-12-04T21:50:00.000Z", status: "allowed" });
+    // Older CLIs put one window's figures on the notice itself.
+    expect(rateLimitWindows({ status: "allowed", rateLimitType: "five_hour", utilization: 0.31, resetsAt: 1796421000 })).toEqual({ five_hour: { utilization: 0.31, resets_at: "2026-12-04T21:50:00.000Z", status: "allowed" } });
   });
 
   it("parses the auth failure Claude Code prints as an is_error result", () => {

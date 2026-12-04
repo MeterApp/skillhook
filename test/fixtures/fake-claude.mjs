@@ -210,7 +210,7 @@ const failKind = process.env.FAKE_CLAUDE_FAIL_KIND ?? (stateFile("logged-out") !
 if (failKind === "limited") {
   // A limited account, as the real CLI reports it: a rejected window on the rate-limit notice, then the error result.
   const resetsAt = Math.floor(Date.now() / 1000) + 7200;
-  out({ type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "five_hour", utilization: 1, resetsAt, isUsingOverage: false } });
+  out({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt, rateLimitType: "five_hour", isUsingOverage: false, unifiedWindows: { five_hour: { utilization: 1, resetsAt, status: "rejected", surpassedThreshold: 1 }, seven_day: { utilization: 0.4, resetsAt: resetsAt + 86400 * 3, status: "allowed" } } } });
   out({ type: "assistant", is_api_error_message: true, error: "rate_limit", message: { model: "<synthetic>", content: [{ type: "text", text: "You've hit your session limit · resets 6pm (UTC)" }] } });
   out({ type: "result", is_error: true, subtype: "success", result: "You've hit your session limit · resets 6pm (UTC)", session_id: sessionId, total_cost_usd: 0, num_turns: 1, duration_ms: 5 });
   process.exit(1);
@@ -234,7 +234,9 @@ if (failKind) {
 }
 if (process.env.FAKE_CLAUDE_WRITE_RESPONSE && process.env.SKILLHOOK_JOB_DIR) writeFileSync(`${process.env.SKILLHOOK_JOB_DIR}/response.json`, process.env.FAKE_CLAUDE_WRITE_RESPONSE);
 const summary = `FAKE OK model=${model ?? "default"} prompt_chars=${prompt.length} cwd=${process.cwd()}${process.env.FAKE_CLAUDE_ASK ? ` answer=${humanAnswer ? humanAnswer.text : "none"}` : ""}${args.includes("--resume") ? ` resumed=${args[args.indexOf("--resume") + 1]}` : ""}`;
-out({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", utilization: 0.31, resetsAt: Math.floor(Date.now() / 1000) + 3600 } });
+// As Claude Code 2.1.330 prints it: every window in `unifiedWindows`, no figures on the notice itself.
+const fiveResets = Math.floor(Date.now() / 1000) + 3600;
+out({ type: "rate_limit_event", rate_limit_info: { status: "allowed", resetsAt: fiveResets, rateLimitType: "five_hour", isUsingOverage: false, unifiedWindows: { five_hour: { utilization: 0.31, resetsAt: fiveResets, status: "allowed" }, seven_day: { utilization: 0.17, resetsAt: fiveResets + 86400 * 3, status: "allowed" } } } });
 out({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: summary }] }, session_id: sessionId });
 const result = { type: "result", subtype: "success", is_error: false, result: summary, session_id: sessionId, total_cost_usd: 0.0123, num_turns: 1, duration_ms: 5, usage: { input_tokens: 10, output_tokens: 5 } };
 // With --json-schema the real CLI adds the validated answer as `structured_output`.

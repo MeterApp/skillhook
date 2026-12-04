@@ -126,9 +126,11 @@ The queue writes it to `jobs/.accounts.json` (`accounts reset <name>` forgets it
      `try again in 2 days 3 hours`.
   3. Otherwise `account_policy.limited_cooldown_minutes` after the failure.
 - **A failed login**, until the account's next success.
-- **Usage windows.** Every Claude Code run reports how much of its 5-hour and weekly windows is used. Codex runs do
-  not. For a Codex pool, or for accounts also used outside skillhook, set `account_policy.usage_poll_minutes` (for
-  example `15`). `balanced` and `usage_avoid_percent` then work from current figures.
+- **Usage windows.** Every Claude Code run reports how much of its 5-hour and weekly windows is used, even a run the
+  plan refused: Claude Code's `rate_limit_event` carries every window in `unifiedWindows` (its `utilization`, reset
+  time and status), and the queue records each one. Codex runs do not report windows. For a Codex pool, or for
+  accounts also used outside skillhook, set `account_policy.usage_poll_minutes` (for example `15`). `balanced` and
+  `usage_avoid_percent` then work from current figures.
 
 ## Usage and plan
 
@@ -145,6 +147,9 @@ before a run.
   - `get_status` says whether the login expired.
 - **Codex** answers through `codex app-server`: `account/read` returns the email and plan; `account/rateLimits/read`
   returns the primary and secondary windows (5h / weekly), credits and whether a limit was reached.
+- A `token` account (`claude setup-token`) answers `get_usage` with `rate_limits_available: false` and no
+  windows. Its windows come from its runs alone (see "What a run teaches about its account"), so
+  `usage_poll_minutes` refreshes only its identity, and `skillhook accounts` shows the windows of its last run.
 - An `api_key` account has no windows (it pays per use).
 
 A window at 100% marks the account as limited until that window resets. A window at or above
@@ -234,7 +239,7 @@ These problems show up in several places:
   `skill <name> account` row for a skill that names a wrong account.
 - **The event bus** (`GET /events`) carries two account events:
   - `account.changed`: an account became usable or stopped being usable;
-  - `account.updated`: it was `limited`, it `recovered`, it had `auth_failed`, or its `usage` was read.
+  - `account.updated`: it was `limited`, it `recovered`, it had `auth_failed`, or its `usage` was read (by a probe, or from a Claude Code run).
 
   `serve` checks every account once when it starts, so a logged-out account is reported before a job trips over it.
   It also logs `account needs attention` with the fix.

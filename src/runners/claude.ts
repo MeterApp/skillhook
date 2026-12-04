@@ -13,6 +13,34 @@ function extractText(message: unknown): string | undefined {
   return parts.length ? parts.join("\n") : undefined;
 }
 
+type RateLimitWindows = NonNullable<StreamState["rateLimits"]>;
+
+function rateLimitWindow(info: Record<string, unknown>): RateLimitWindows[string] {
+  return {
+    ...(typeof info.utilization === "number" ? { utilization: info.utilization } : {}),
+    ...(typeof info.resetsAt === "number" ? { resets_at: new Date(info.resetsAt * 1000).toISOString() } : {}),
+    ...(typeof info.status === "string" ? { status: info.status } : {}),
+  };
+}
+
+/**
+ * The usage windows one `rate_limit_event` reports, by window type. Its `rate_limit_info` names the window that limits
+ * the account (`rateLimitType`, `status`, `resetsAt`, `utilization` 0–1, the last often missing), and `unifiedWindows`
+ * gives every window the response's headers carried (`five_hour`, `seven_day`, `seven_day_overage_included`), each with
+ * its own `utilization`, `resetsAt` and `status`. For a `claude setup-token` login the run is the only source of
+ * these figures: `get_usage` answers `rate_limits_available: false` for it.
+ */
+export function rateLimitWindows(info: Record<string, unknown>): RateLimitWindows {
+  const windows: RateLimitWindows = {};
+  if (typeof info.rateLimitType === "string") windows[info.rateLimitType] = rateLimitWindow(info);
+  if (isPlainObject(info.unifiedWindows)) {
+    for (const [type, value] of Object.entries(info.unifiedWindows)) {
+      if (isPlainObject(value)) windows[type] = { ...windows[type], ...rateLimitWindow(value) };
+    }
+  }
+  return windows;
+}
+
 const MODEL_USAGE_FIELDS = [
   ["inputTokens", "input_tokens"],
   ["outputTokens", "output_tokens"],
@@ -113,18 +141,11 @@ export const claudeRunner: Runner = {
       const text = extractText(event.message);
       if (text) state.lastMessage = text;
     }
-    // `{rate_limit_info: {rateLimitType, utilization (0–1), resetsAt (epoch s), status}}`: what the account has left.
-    if (event.type === "rate_limit_event" && typeof event.rate_limit_info === "object" && event.rate_limit_info !== null) {
-      const info = event.rate_limit_info as Record<string, unknown>;
-      const type = typeof info.rateLimitType === "string" ? info.rateLimitType : "unknown";
-      state.rateLimits = {
-        ...state.rateLimits,
-        [type]: {
-          ...(typeof info.utilization === "number" ? { utilization: info.utilization } : {}),
-          ...(typeof info.resetsAt === "number" ? { resets_at: new Date(info.resetsAt * 1000).toISOString() } : {}),
-          ...(typeof info.status === "string" ? { status: info.status } : {}),
-        },
-      };
+    if (event.type === "rate_limit_event" && isPlainObject(event.rate_limit_info)) {
+      // A later notice may name a window without its figures: keep what an earlier one said.
+      const merged: RateLimitWindows = { ...state.rateLimits };
+      for (const [type, window] of Object.entries(rateLimitWindows(event.rate_limit_info))) merged[type] = { ...merged[type], ...window };
+      state.rateLimits = merged;
     }
     if (event.type === "result") {
       state.resultEvent = event;

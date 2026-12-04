@@ -4,6 +4,9 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.19.2 (2026-12-04)
+
+- A Claude Code run now records both of its account's usage windows, the 5-hour one and the weekly one. Claude Code 2.1 reports them in the `unifiedWindows` map of its `rate_limit_event` and no longer puts the figures on the notice itself, so skillhook read nothing from a run. This mattered most for `token` accounts (`claude setup-token`), where the run is the only source: `get_usage` answers `rate_limits_available: false` for them. A pool of such accounts kept figures that were days old. On one machine, `skillhook accounts` showed an account at 95% of its weekly window when the account was really at 10%. Now every window a run reports, including one the plan refused, replaces the earlier reading, with the window's length, so `balanced` and `usage_avoid_percent` work from the run's figures. The run also emits `account.updated` with `reason: "usage"`, so Skillhook Cloud shows its figures right away instead of at the next usage poll. The CLI's older shape, with the figures on the notice itself, is still read.
 - A Claude job's `usage` now covers the whole session, subagents included. It used to be copied from the result event's `usage`, which counts only the main agent's own messages, while `cost_usd` (the CLI's `total_cost_usd`) covers every model the session called. A run that spread its work over subagents looked small in `skillhook stats` and the cloud: one production run recorded 0.3M cached tokens next to $87.50 and had really read 296M. The runner now sums the result event's `modelUsage` into `input_tokens`, `output_tokens`, `cache_read_input_tokens` and `cache_creation_input_tokens`, keeps the per-model figures as `by_model`, and falls back to `usage` when the CLI does not report `modelUsage`. Stats count `cache_creation_input_tokens` as input, since writing to the cache is new input.
 
 ## 0.19.1 (2026-12-02)
