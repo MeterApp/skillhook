@@ -239,7 +239,7 @@ const readHandlers: Partial<Record<CommandType, CommandHandler>> = {
 
 function timeoutFor(command: Command): number {
   if (command.timeout_ms) return Math.min(600_000, command.timeout_ms);
-  return command.type === "health.get" || command.type === "accounts.get" || command.type === "skill.run" || command.type === "skill.test" ? LONG_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
+  return command.type === "health.get" || command.type === "accounts.get" || command.type === "clis.get" || command.type === "skill.run" || command.type === "skill.test" ? LONG_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
 }
 
 export interface CommandDispatcher {

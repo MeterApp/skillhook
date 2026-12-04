@@ -9,6 +9,8 @@ import { DeliveryLog } from "../delivery-log.js";
 import { ADMIN_TOKEN_ENV, readEnvFile } from "../env.js";
 import { Events } from "../events.js";
 import { HealthCache } from "../health.js";
+import { CliManager } from "../cli-manager.js";
+import { createCliHandlers } from "../cloud/cli-commands.js";
 import { ReadinessCache } from "../readiness.js";
 import { baseRunEnv } from "../runners/env.js";
 import { JobQueue } from "../queue.js";
@@ -66,6 +68,8 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
   const managed = new ManagedSkills({ paths: ctx.paths, config, secrets, logger, events, registry, env: ctx.io.env });
   const queue = new JobQueue({ store, config, registry, secrets, fileSecrets: () => readEnvFile(ctx.paths.envFile), logger, events, readiness, managed });
   const scheduler = new Scheduler({ registry, store, queue, config, logger, events });
+  // The catalogue's CLIs (docs/clis.md): installs and sign-ins the cloud starts run here, in the background.
+  const clis = new CliManager({ envFile: ctx.paths.envFile, jobsDir: ctx.paths.jobsDir, baseEnv: () => baseRunEnv({ secrets: secrets(), fileSecrets: readEnvFile(ctx.paths.envFile), processEnv: ctx.io.env }) });
   const accounts = new AccountWatch({ config, paths: ctx.paths, events, logger, readiness, registry, store, secrets, baseEnv: () => baseRunEnv({ secrets: secrets(), fileSecrets: readEnvFile(ctx.paths.envFile), processEnv: ctx.io.env }) });
   const startedAt = new Date().toISOString();
   let link: CloudLink | undefined;
@@ -89,6 +93,7 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
     scheduler.stop();
     accounts.stop();
     loop.stop();
+    clis.stopAll();
     server.close();
     await link?.stop(reason);
     queue.preservePendingOrder();
@@ -135,7 +140,7 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
   events.emit("server.started", { state });
   // The cloud link idles until `skillhook cloud connect` enabled it (docs/cloud.md); it re-reads the config every few seconds.
   const fileSecrets = () => readEnvFile(ctx.paths.envFile);
-  const cloudControl = createControlHandlers({ paths: ctx.paths, config, configRef, secrets, fileSecrets, registry, store, deliveryLog, queue, events, logger, serverControl: control, scheduler, managed });
+  const cloudControl = { ...createControlHandlers({ paths: ctx.paths, config, configRef, secrets, fileSecrets, registry, store, deliveryLog, queue, events, logger, serverControl: control, scheduler, managed }), ...createCliHandlers(clis, fileSecrets) };
   link = new CloudLink({ paths: ctx.paths, config, secrets, fileSecrets, events, logger, registry, store, deliveryLog, schedules: () => scheduler.status(), health, readiness, serverState: () => state, localBaseUrl: () => localBaseUrl({ host, port: boundPort }), env: ctx.io.env, queueStats: () => queue.stats(), runningJobs: () => queue.stats().running_ids, control: cloudControl, managed });
   link.start();
   // The scheduler starts after the cloud link subscribed: its first tick reports the slots missed while the server was

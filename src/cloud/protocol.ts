@@ -93,6 +93,13 @@ export type CloudEventType = (typeof CLOUD_EVENT_TYPES)[number];
 // Commands
 // ---------------------------------------------------------------------------
 
+/** How a CLI of the catalog can be signed in from the cloud (`cli.login`). */
+export const CLI_LOGIN_METHODS = ["browser", "token"] as const;
+export type CliLoginMethod = (typeof CLI_LOGIN_METHODS)[number];
+/** What a CLI operation is doing (`clis.get` → `operation.state`). */
+export const CLI_OPERATION_STATES = ["running", "waiting", "succeeded", "failed", "cancelled", "timed_out"] as const;
+export type CliOperationState = (typeof CLI_OPERATION_STATES)[number];
+
 export const COMMAND_TYPES = [
   "ping",
   "health.get",
@@ -137,6 +144,13 @@ export const COMMAND_TYPES = [
   "update.check",
   "update.install",
   "expose.status",
+  "clis.get",
+  "cli.install",
+  "cli.update",
+  "cli.login",
+  "cli.login.input",
+  "cli.logout",
+  "cli.cancel",
 ] as const;
 export type CommandType = (typeof COMMAND_TYPES)[number];
 
@@ -186,6 +200,13 @@ export const COMMAND_CLASS: Record<CommandType, CommandClass> = {
   "update.check": "read",
   "update.install": "control",
   "expose.status": "read",
+  "clis.get": "read",
+  "cli.install": "control",
+  "cli.update": "control",
+  "cli.login": "control",
+  "cli.login.input": "control",
+  "cli.logout": "control",
+  "cli.cancel": "control",
 };
 
 const name = z.string().min(1).max(64);
@@ -195,6 +216,10 @@ const id = z.string().min(1).max(200);
 const iso = z.string().min(20).max(40);
 const runner = z.enum(RUNNER_NAMES);
 const runOverrides = { runner: runner.optional(), model: z.string().max(200).optional(), effort: z.string().max(50).optional() };
+/** A CLI of the machine's catalog (`skillhook clis`): the cloud names one, the machine alone knows how to install or sign it in. */
+const cliId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/);
+/** A value sealed to this machine's key (`SKILLHOOK_CLOUD_PRIVATE_KEY`): X25519 + HKDF-SHA256 + AES-256-GCM (`src/cloud/seal.ts`). */
+const sealedToMachine = z.object({ recipient_key: z.string().max(200).optional(), ephemeral_public_key: z.string().min(1).max(200), nonce: z.string().min(1).max(64), ciphertext: z.string().min(1).max(64 * 1024) }).strict();
 const listWindow = { since: z.string().max(40).optional(), after: id.optional(), limit: z.number().int().min(1).max(500).optional() };
 
 /** What each command's `args` must look like (validated on the machine before anything runs). */
@@ -231,7 +256,7 @@ export const COMMAND_ARGS = {
   "config.patch": z.object({ set: z.record(z.string(), z.unknown()).optional(), unset: z.array(z.string().max(200)).max(100).optional() }).strict(),
   "secret.list": z.object({}).strict(),
   "secret.generate": z.object({ name: z.string().min(1).max(100), force: z.boolean().optional(), recipient_key: z.string().max(200).optional() }).strict(),
-  "secret.set": z.object({ name: z.string().min(1).max(100), sealed: z.object({ recipient_key: z.string().max(200).optional(), ephemeral_public_key: z.string().min(1).max(200), nonce: z.string().min(1).max(64), ciphertext: z.string().min(1).max(64 * 1024) }).strict() }).strict(),
+  "secret.set": z.object({ name: z.string().min(1).max(100), sealed: sealedToMachine }).strict(),
   "service.status": z.object({}).strict(),
   "service.restart": z.object({ when: z.enum(["idle", "now"]).optional(), wait_seconds: z.number().int().min(0).max(600).optional() }).strict(),
   "logs.tail": z.object({ lines: z.number().int().min(1).max(2000).optional() }).strict(),
@@ -242,6 +267,15 @@ export const COMMAND_ARGS = {
   "update.check": z.object({}).strict(),
   "update.install": z.object({}).strict(),
   "expose.status": z.object({}).strict(),
+  "clis.get": z.object({ cli: cliId.optional(), refresh: z.boolean().optional() }).strict(),
+  "cli.install": z.object({ cli: cliId }).strict(),
+  "cli.update": z.object({ cli: cliId }).strict(),
+  /** `browser`: the CLI's own sign-in, whose link and code `clis.get` reports. `token`: `sealed` holds `{"<ENV>": "<value>", …}` for the CLI's token fields. */
+  "cli.login": z.object({ cli: cliId, method: z.enum(CLI_LOGIN_METHODS), sealed: sealedToMachine.optional() }).strict(),
+  /** The code a browser sign-in asks to be typed back (`needs_input`), sealed to the machine. */
+  "cli.login.input": z.object({ cli: cliId, sealed: sealedToMachine }).strict(),
+  "cli.logout": z.object({ cli: cliId }).strict(),
+  "cli.cancel": z.object({ cli: cliId }).strict(),
 } satisfies Record<CommandType, z.ZodType>;
 
 export const COMMAND_ERROR_CODES = ["unsupported_command", "denied_by_policy", "invalid_args", "not_found", "conflict", "timeout", "expired", "duplicate", "too_large", "unavailable", "internal"] as const;

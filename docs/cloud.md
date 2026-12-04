@@ -316,6 +316,13 @@ What each control command does, and the rules it adds on top of the policy:
 | `skills.sync` | Reconciles the [cloud-managed skills](#cloud-managed-skills) with what the cloud assigns to this machine now, and answers with the report (`{reason, installed, updated, removed, unchanged, errors}`). `denied_by_policy` with the switch to flip while `cloud.managed_skills` is off. |
 | `skill.adopt` | `{name, sha256}`: makes a skill of `skills/` cloud-managed, when its files still hash to what the cloud mirrored; the home directory moves to `jobs/.removed-skills/<name>-adopted-<time>/`. Needs `cloud.managed_skills` like `skills.sync`. |
 
+| `cli.install`, `cli.update` | `{cli}`: installs a CLI of the catalogue ([clis.md](clis.md)) with Homebrew or npm, or updates it with the package manager that installed it. Answers `{cli, operation}` at once; the operation runs in the background and `clis.get` reports it. Never a command line from the cloud: `cli` names a catalogue entry. |
+| `cli.login` | `{cli, method: browser\|token, sealed?}`: `browser` starts the CLI's own sign-in, whose link and code `clis.get` then reports; `token` opens `sealed` (a JSON object of the CLI's token variables, sealed to this machine's key) and keeps those variables in `.env` once the CLI accepts them. |
+| `cli.login.input` | `{cli, sealed}`: the code a browser sign-in waits for (`needs_input`), sealed to this machine's key. |
+| `cli.logout`, `cli.cancel` | `{cli}`: signs the CLI out (its kept tokens leave `.env`, its own sign-out runs), or stops its running operation. |
+
+`clis.get` (`{cli?, refresh?}`, a read command) answers `{checked_at, managers: {brew, npm}, clis: [...]}` as [clis.md](clis.md#from-skillhook-cloud) lists: emails masked, no paths, scrubbed of `.env` values. Machines before 0.20.0 do not know `clis.get` or `cli.*`.
+
 `secret.set` (a value sealed to this machine's key, created at pairing and kept in `.env` as `SKILLHOOK_CLOUD_PRIVATE_KEY`) is allowed only when listed in `cloud.allow_commands`, whatever the mode, and never for the machine's own credentials.
 
 ## Live output and artifacts
