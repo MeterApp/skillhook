@@ -2,9 +2,11 @@ import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAccount, refNames, runnerOfAccounts, withAccountEnv } from "./accounts.js";
+import { cliCredentialEnv } from "./cli-manager.js";
 import type { Config, RunnerName } from "./config.js";
 import type { Secrets } from "./env.js";
 import type { JobRecord, JobStore } from "./jobs.js";
+import { pathsFor } from "./paths.js";
 import type { WebhookEvent } from "./payload.js";
 import { DEFAULT_HUMAN_WAIT_SECONDS } from "./progress.js";
 import { buildPrompt, type BuiltPrompt } from "./prompt.js";
@@ -131,6 +133,11 @@ export function prepareRun(input: PrepareRunInput): PreparedRun {
     ...(bin ? { SKILLHOOK_BIN: [bin.command, ...bin.args].map(shellQuote).join(" ") } : {}),
   };
   let env = buildRunEnv({ secrets: input.secrets, fileSecrets: input.fileSecrets, skill, config, jobVars, processEnv: input.processEnv, runner: settings.runner });
+  // The tokens a CLI sign-in kept in `.env` (docs/clis.md) reach every run, like the CLIs' own logins in HOME.
+  for (const name of cliCredentialEnv(pathsFor(home).jobsDir)) {
+    const value = (input.fileSecrets ?? input.secrets)[name];
+    if (typeof value === "string" && env[name] === undefined) env[name] = value;
+  }
   // The account the queue picked: its directory and only its credential (whatever `.env`, `claude.config_dir` or `runners.claude.auth` said).
   if (job.account) {
     const account = getAccount(config, home, job.account);

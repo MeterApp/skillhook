@@ -15,6 +15,7 @@ import { jobCommand, jobUsage } from "./job.js";
 import { jobsCommand, JOBS_USAGE } from "./jobs.js";
 import { runnersCommand, RUNNERS_USAGE } from "./runners.js";
 import { accountsCommand, ACCOUNTS_USAGE } from "./accounts.js";
+import { clisCommand, CLIS_USAGE } from "./clis.js";
 import { sentryCommand, SENTRY_USAGE } from "./sentry.js";
 import { statsCommand, STATS_USAGE } from "./stats.js";
 import { deliveriesCommand, DELIVERIES_USAGE } from "./deliveries.js";
@@ -43,6 +44,7 @@ Setup
   sentry [status|test]                                     Read daemon error reporting status; send a fixed verification error (opt-in)
   runners [--refresh] [--local]                            Is each runner installed and logged in: what every job checks before it starts
   accounts [list|show|usage|check|add|login|logout|default|discover|exec|remove …]   Several Claude / Codex logins: state, plan, usage left, what needs attention
+  clis [list|install|update|login|logout <cli>]   The CLIs of GitHub, Vercel, Supabase, Stripe, Sentry, …: installed, version, signed in as; install and sign in
   serve [--port N] [--host H] [--log-level L] [--pretty]   Run the webhook server in the foreground
   service install|uninstall|status|restart|logs [--lines N] [--follow]   Run the server at login (launchd / systemd --user)
   expose tailscale [--serve] [--port N] | status | off     Permanent HTTPS URL via Tailscale Funnel (or tailnet-only Serve)
@@ -125,6 +127,8 @@ export const COMMANDS: Record<string, Command> = {
   health: { run: healthCommand, usage: HEALTH_USAGE },
   runners: { run: runnersCommand, usage: RUNNERS_USAGE },
   accounts: { run: accountsCommand, usage: ACCOUNTS_USAGE },
+  clis: { run: clisCommand, usage: CLIS_USAGE },
+  cli: { run: clisCommand, usage: CLIS_USAGE },
   account: { run: accountsCommand, usage: ACCOUNTS_USAGE },
   sentry: { run: sentryCommand, usage: SENTRY_USAGE },
   stats: { run: statsCommand, usage: STATS_USAGE },

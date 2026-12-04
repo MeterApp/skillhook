@@ -25,6 +25,9 @@ import { CloudLink, type LinkTiming } from "./link.js";
 import { ManagedSkills } from "./managed.js";
 import type { Command, CommandResult, EventEnvelope, IngressItem } from "./protocol.js";
 import { machineKeyPair, openSealed, sealForRecipient } from "./seal.js";
+import { createCliHandlers } from "./cli-commands.js";
+import { CliManager } from "../cli-manager.js";
+import { FAKE_CLI_SPECS, installFakeCli } from "../test-support/fake-cli.js";
 
 // Placeholder values: nothing here is a real credential.
 const SECRET = "placeholder-hello-value";
@@ -67,6 +70,8 @@ interface SetupOptions {
   accounts?: Record<string, unknown>;
   /** A health cache stand-in. */
   health?: HealthCache;
+  /** The catalogue's CLIs (`clis.get`, `cli.*`), as `serve` adds them to the handlers. */
+  clis?: CliManager;
 }
 
 async function setup(options: SetupOptions = {}) {
@@ -99,7 +104,8 @@ async function setup(options: SetupOptions = {}) {
     cleanups.push(() => q.shutdown());
   }
   const readiness = options.readiness?.(events);
-  const link = new CloudLink({ paths, config, secrets, fileSecrets, events, logger: silentLogger, registry, store, deliveryLog, serverState: () => undefined, localBaseUrl: options.localBaseUrl ?? (() => undefined), env: options.env ?? {}, fetchImpl: options.fetchImpl, timing: TIMING, control, managed, schedules: scheduler ? () => (scheduler as Scheduler).status() : undefined, queueStats: queue ? () => (queue as JobQueue).stats() : undefined, readiness, health: options.health });
+  const handlers = options.clis ? { ...control, ...createCliHandlers(options.clis, fileSecrets) } : control;
+  const link = new CloudLink({ paths, config, secrets, fileSecrets, events, logger: silentLogger, registry, store, deliveryLog, serverState: () => undefined, localBaseUrl: options.localBaseUrl ?? (() => undefined), env: options.env ?? {}, fetchImpl: options.fetchImpl, timing: TIMING, control: handlers, managed, schedules: scheduler ? () => (scheduler as Scheduler).status() : undefined, queueStats: queue ? () => (queue as JobQueue).stats() : undefined, readiness, health: options.health });
   cleanups.push(() => link.stop("test"));
   return { fake, paths, config, events, store, deliveryLog, registry, link, secrets, queue, restarts, scheduler, managed };
 }
@@ -767,6 +773,39 @@ describe("CloudLink", () => {
     expect((results.one!.result as { accounts: { name: string }[] }).accounts.map((a) => a.name)).toEqual(["gone"]);
     expect(results.nosuch).toMatchObject({ ok: false, error: { code: "not_found" } });
     expect(results.bad).toMatchObject({ ok: false, error: { code: "invalid_args" } });
+  });
+
+  it("reads the CLIs in observe mode and signs one in with a token sealed to the machine in control mode", async () => {
+    const machine = machineKeyPair();
+    const cliHome = tempHome("skillhook-clis-");
+    const { bin } = installFakeCli(cliHome);
+    const envFile = path.join(cliHome.home, "cli.env");
+    const clis = new CliManager({ envFile, jobsDir: cliHome.jobsDir, catalog: FAKE_CLI_SPECS, baseEnv: () => ({ PATH: bin, HOME: cliHome.home }), timeouts: { check: 5_000, install: 5_000, login: 5_000, step: 5_000 } });
+    const { fake, link, config } = await setup({ clis, extraEnv: { SKILLHOOK_CLOUD_PRIVATE_KEY: machine.privateKey } });
+    link.start();
+    const first = await runCommands(fake, [cmd("list", "clis.get", { refresh: true }), cmd("install-observe", "cli.install", { cli: "fake2" }), cmd("missing", "clis.get", { cli: "nope" })]);
+    const fakeCli = (first.list!.result as { clis: Record<string, unknown>[] }).clis.find((c) => c.id === "fake")!;
+    expect(fakeCli).toMatchObject({ installed: true, version: "1.2.3", signed_in: false, update_available: true });
+    expect(fakeCli).not.toHaveProperty("path");
+    // The token variables arrive by name: an upload drops every key called `env`.
+    expect(fakeCli.login).toEqual({ browser: true, input: null, token: [{ name: "FAKE_TOKEN", label: "Token" }], manual: null });
+    expect(first["install-observe"]).toMatchObject({ ok: false, error: { code: "denied_by_policy" } });
+    expect(first.missing).toMatchObject({ ok: false, error: { code: "not_found" } });
+
+    config.cloud.mode = "control";
+    const second = await runCommands(fake, [
+      cmd("login", "cli.login", { cli: "fake", method: "token", sealed: sealForRecipient(JSON.stringify({ FAKE_TOKEN: "good" }), machine.publicKey) }),
+      cmd("login-unsealed", "cli.login", { cli: "fake", method: "token" }),
+      cmd("login-garbled", "cli.login", { cli: "fake2", method: "token", sealed: sealForRecipient("not json", machine.publicKey) }),
+    ]);
+    expect(second.login).toMatchObject({ ok: true, result: { cli: "fake", operation: { kind: "login", method: "token" } } });
+    expect(second["login-unsealed"]).toMatchObject({ ok: false, error: { code: "invalid_args" } });
+    expect(second["login-garbled"]).toMatchObject({ ok: false, error: { code: "invalid_args" } });
+    await clis.settled("fake");
+    const third = await runCommands(fake, [cmd("after", "clis.get", { cli: "fake" })]);
+    expect((third.after!.result as { clis: unknown[] }).clis[0]).toMatchObject({ signed_in: true, auth: "token", identity: "t…@example.com", operation: { state: "succeeded", message: "signed in as t…@example.com" } });
+    expect(readEnvFile(envFile).FAKE_TOKEN).toBe("good");
+    expect(JSON.stringify(fake.results)).not.toContain("token@example.com");
   });
 
   it("says goodbye with link.stopped on the way out", async () => {
