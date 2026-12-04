@@ -33,15 +33,15 @@ describe("stats helpers", () => {
     expect(percentiles([5])).toEqual({ count: 1, p50: 5, p95: 5, avg: 5, max: 5 });
     expect(percentiles([10, 1, 100, 50, 20])).toEqual({ count: 5, p50: 20, p95: 100, avg: 36, max: 100 });
     expect(percentiles(Array.from({ length: 100 }, (_, i) => i + 1))).toMatchObject({ p50: 50, p95: 95, max: 100 });
-    expect(tokensOf({ input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 7 })).toEqual({ input: 10, output: 5, cached_input: 7 });
-    expect(tokensOf({ input_tokens: 12, cached_input_tokens: 3, output_tokens: 6 })).toEqual({ input: 12, output: 6, cached_input: 3 });
-    expect(tokensOf(undefined)).toEqual({ input: 0, output: 0, cached_input: 0 });
+    expect(tokensOf({ input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 7, cache_creation_input_tokens: 4 })).toEqual({ input: 10, output: 5, cached_input: 7, cache_creation: 4 });
+    expect(tokensOf({ input_tokens: 12, cached_input_tokens: 3, output_tokens: 6 })).toEqual({ input: 12, output: 6, cached_input: 3, cache_creation: 0 });
+    expect(tokensOf(undefined)).toEqual({ input: 0, output: 0, cached_input: 0, cache_creation: 0 });
   });
 });
 
 describe("computeStats", () => {
   const jobs = [
-    job({ id: "j1", skill: "a", status: "succeeded", created_at: "2026-09-28T12:00:00.000Z", started_at: "2026-09-28T12:00:01.000Z", finished_at: "2026-09-28T12:00:11.000Z", duration_ms: 10_000, cost_usd: 0.5, usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 50 }, outcome: "completed", response: { outcome: "completed", summary: "done" } }),
+    job({ id: "j1", skill: "a", status: "succeeded", created_at: "2026-09-28T12:00:00.000Z", started_at: "2026-09-28T12:00:01.000Z", finished_at: "2026-09-28T12:00:11.000Z", duration_ms: 10_000, cost_usd: 0.5, usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 50, cache_creation_input_tokens: 2_500_000 }, outcome: "completed", response: { outcome: "completed", summary: "done" } }),
     job({ id: "j2", skill: "a", status: "succeeded", created_at: "2026-09-28T12:05:00.000Z", started_at: "2026-09-28T12:05:03.000Z", duration_ms: 30_000, cost_usd: 0.25, outcome: "needs_human", response: { outcome: "needs_human", summary: "?" } }),
     job({ id: "j3", skill: "b", status: "failed", runner: "codex", trigger: "api", created_at: "2026-09-28T12:10:00.000Z", started_at: "2026-09-28T12:10:00.500Z", duration_ms: 2_000, failure: { kind: "rate_limit", retryable: true }, usage: { input_tokens: 12, cached_input_tokens: 3, output_tokens: 6 } }),
     job({ id: "j4", skill: "b", status: "running", trigger: "schedule", created_at: "2026-09-28T12:20:00.000Z", started_at: "2026-09-28T12:20:00.000Z", question: { id: "q", text: "?", asked_at: "2026-09-28T12:21:00.000Z" } }),
@@ -59,7 +59,7 @@ describe("computeStats", () => {
     const report = computeStats({ jobs, deliveries, since: "2026-09-28T00:00:00.000Z", now: new Date("2026-09-28T13:00:00.000Z") });
     expect(report.window).toEqual({ since: "2026-09-28T00:00:00.000Z", until: null, skill: null });
     expect(report.generated_at).toBe("2026-09-28T13:00:00.000Z");
-    expect(report.jobs).toMatchObject({ total: 6, finished: 4, queued: 1, running: 1, success_rate: 0.5, completion_rate: 0.25, waiting_for_human: 2, cost_usd: 0.75, tokens: { input: 112, output: 26, cached_input: 53 } });
+    expect(report.jobs).toMatchObject({ total: 6, finished: 4, queued: 1, running: 1, success_rate: 0.5, completion_rate: 0.25, waiting_for_human: 2, cost_usd: 0.75, tokens: { input: 112, output: 26, cached_input: 53, cache_creation: 2_500_000 } });
     expect(report.jobs.by_status).toMatchObject({ succeeded: 2, failed: 1, timed_out: 1, running: 1, queued: 1, cancelled: 0 });
     expect(report.jobs.by_outcome).toMatchObject({ completed: 1, needs_human: 1, failed: 2, unknown: 0 });
     expect(report.jobs.by_trigger).toMatchObject({ webhook: 3, api: 1, schedule: 1, cli: 1 });
@@ -83,7 +83,7 @@ describe("computeStats", () => {
     expect(text).toContain("2 waiting for a person");
     expect(text).toContain("failures: rate_limit 1 · timeout 1");
     expect(text).toContain("duration: p50 10.0s · p95 15m · max 15m · queue wait p50 1.0s");
-    expect(text).toContain("cost: $0.7500 · tokens in 112 / out 26 / cached 53");
+    expect(text).toContain("cost: $0.7500 · tokens in 112 / out 26 / cached 53 / cache write 2.5M");
     expect(text).toContain("deliveries: 4 total");
     expect(text).toContain("by skill:");
     expect(text).toContain("  a    3 job(s), 2 deliverie(s), success 67%");

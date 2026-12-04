@@ -4,6 +4,8 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- A Claude job's token count now includes its subagents. The result event's `usage` counts the main agent alone, while its cost covers every model, so a verify run that used 296M tokens was recorded (and shown by `skillhook stats`) as 0.3M next to the right dollar cost. The runner now sums the CLI's per-model `modelUsage` into `usage`, with `usage.models` per model and `usage.main_agent` the main agent's own figures. Stats also count cache writes (`tokens.cache_creation`, Claude's `cache_creation_input_tokens`), which they used to drop. Jobs recorded before this keep their main-agent-only numbers.
+
 ## 0.19.1 (2026-12-02)
 
 - Codex jobs can use git again. Codex's `workspace-write` sandbox keeps `.git` read-only inside every writable root, so a Codex run could not fetch, commit or add a worktree ("cannot open .git/FETCH_HEAD: Operation not permitted"). Self-heal jobs that fell back to Codex on 2026-12-01 stopped there. The runner now names the git dir and git common dir of the working directory and each `add_dirs` entry as writable roots, the access the Claude runner already has; `runners.codex.git_write: false` (or a skill's `codex.git_write: false`) keeps Codex's protection.

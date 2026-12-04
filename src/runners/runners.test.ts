@@ -129,6 +129,31 @@ describe("claude runner", () => {
     expect(claudeRunner.resumeCommand?.("sess-1", "/work dir")).toBe("cd '/work dir' && claude --resume sess-1");
   });
 
+  it("counts the tokens of every model and subagent, not only the main agent's", () => {
+    // Captured shape: `usage` is the main agent alone, `modelUsage` (what total_cost_usd adds up) covers the subagents too.
+    const main = { input_tokens: 40, output_tokens: 3_000, cache_read_input_tokens: 250_000, cache_creation_input_tokens: 20_000, service_tier: "standard" };
+    const result = {
+      type: "result", subtype: "success", is_error: false, result: "verified", session_id: "s", total_cost_usd: 120.5, num_turns: 9, usage: main,
+      modelUsage: {
+        "claude-opus-5-5": { inputTokens: 900, outputTokens: 400_000, cacheReadInputTokens: 290_000_000, cacheCreationInputTokens: 5_000_000, costUSD: 120, contextWindow: 1_000_000 },
+        "claude-haiku-5-5": { inputTokens: 100, outputTokens: 1_000, cacheReadInputTokens: 50_000, cacheCreationInputTokens: 9_000, costUSD: 0.5 },
+      },
+    };
+    const outcome = claudeRunner.parse({ stdout: JSON.stringify(result), stderr: "", exitCode: 0, signal: null, state: {} }, ctx());
+    expect(outcome.costUsd).toBe(120.5);
+    expect(outcome.usage).toEqual({
+      input_tokens: 1_000, output_tokens: 401_000, cache_read_input_tokens: 290_050_000, cache_creation_input_tokens: 5_009_000,
+      models: {
+        "claude-opus-5-5": { input_tokens: 900, output_tokens: 400_000, cache_read_input_tokens: 290_000_000, cache_creation_input_tokens: 5_000_000, cost_usd: 120 },
+        "claude-haiku-5-5": { input_tokens: 100, output_tokens: 1_000, cache_read_input_tokens: 50_000, cache_creation_input_tokens: 9_000, cost_usd: 0.5 },
+      },
+      main_agent: main,
+    });
+    // An older CLI without modelUsage: the main agent's usage is all there is.
+    const older = claudeRunner.parse({ stdout: JSON.stringify({ ...result, modelUsage: undefined }), stderr: "", exitCode: 0, signal: null, state: {} }, ctx());
+    expect(older.usage).toEqual(main);
+  });
+
   it("parses the auth failure Claude Code prints as an is_error result", () => {
     const line = '{"duration_api_ms":0,"stop_reason":"stop_sequence","session_id":"4e58fcad","total_cost_usd":0,"is_error":true,"num_turns":1,"subtype":"success","result":"Failed to authenticate: OAuth session expired and could not be refreshed","type":"result"}';
     const state: StreamState = {};

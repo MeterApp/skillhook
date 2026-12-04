@@ -111,7 +111,7 @@ export const claudeRunner: Runner = {
         result,
         sessionId: (typeof event.session_id === "string" ? event.session_id : undefined) ?? io.state.sessionId,
         costUsd: typeof event.total_cost_usd === "number" ? event.total_cost_usd : undefined,
-        usage: event.usage,
+        usage: totalUsage(event),
         numTurns: typeof event.num_turns === "number" ? event.num_turns : undefined,
       };
       if (structured !== undefined) outcome.structuredOutput = structured;
@@ -129,3 +129,35 @@ export const claudeRunner: Runner = {
     return `cd ${shellQuote(cwd)} && ${configDir}claude --resume ${shellQuote(sessionId)}`;
   },
 };
+
+const USAGE_FIELDS = [
+  ["input_tokens", "inputTokens"],
+  ["output_tokens", "outputTokens"],
+  ["cache_read_input_tokens", "cacheReadInputTokens"],
+  ["cache_creation_input_tokens", "cacheCreationInputTokens"],
+] as const;
+
+/**
+ * The run's token usage. The result event's `usage` counts the main agent alone; its `modelUsage` (per model, camelCase,
+ * what `total_cost_usd` is the sum of) counts every model the run used, subagents included. So the totals come from
+ * `modelUsage`, in the `usage` field names, with `models` per model and the CLI's own `usage` kept as `main_agent`.
+ * Without `modelUsage` (an older CLI) the main agent's `usage` is all there is.
+ */
+export function totalUsage(event: Record<string, unknown>): unknown {
+  const byModel = event.modelUsage;
+  if (!isPlainObject(byModel) || Object.keys(byModel).length === 0) return event.usage;
+  const n = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+  const totals: Record<string, number> = Object.fromEntries(USAGE_FIELDS.map(([field]) => [field, 0]));
+  const models: Record<string, Record<string, number>> = {};
+  for (const [model, entry] of Object.entries(byModel)) {
+    if (!isPlainObject(entry) || model === "__proto__") continue;
+    const counts: Record<string, number> = {};
+    for (const [field, camel] of USAGE_FIELDS) {
+      counts[field] = n(entry[camel]);
+      totals[field] = (totals[field] ?? 0) + counts[field];
+    }
+    if (typeof entry.costUSD === "number") counts.cost_usd = entry.costUSD;
+    models[model] = counts;
+  }
+  return { ...totals, models, ...(event.usage !== undefined ? { main_agent: event.usage } : {}) };
+}

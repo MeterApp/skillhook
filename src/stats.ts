@@ -20,6 +20,8 @@ export interface Tokens {
   input: number;
   output: number;
   cached_input: number;
+  /** Input written to the prompt cache (Claude's `cache_creation_input_tokens`). */
+  cache_creation: number;
 }
 
 export interface JobStats {
@@ -99,17 +101,21 @@ function counter<K extends string>(keys: K[]): Record<K, number> {
   return Object.fromEntries(keys.map((key) => [key, 0])) as Record<K, number>;
 }
 
-/** Claude reports `input_tokens`, `output_tokens`, `cache_read_input_tokens`; Codex `input_tokens`, `cached_input_tokens`, `output_tokens`. */
+/**
+ * Claude reports `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens` (the runner
+ * sums them over every model, subagents included); Codex `input_tokens`, `cached_input_tokens`, `output_tokens`.
+ */
 export function tokensOf(usage: unknown): Tokens {
-  if (!isPlainObject(usage)) return { input: 0, output: 0, cached_input: 0 };
+  if (!isPlainObject(usage)) return { input: 0, output: 0, cached_input: 0, cache_creation: 0 };
   const n = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
-  return { input: n(usage.input_tokens), output: n(usage.output_tokens), cached_input: n(usage.cache_read_input_tokens) + n(usage.cached_input_tokens) };
+  return { input: n(usage.input_tokens), output: n(usage.output_tokens), cached_input: n(usage.cache_read_input_tokens) + n(usage.cached_input_tokens), cache_creation: n(usage.cache_creation_input_tokens) };
 }
 
 function addTokens(into: Tokens, more: Tokens): void {
   into.input += more.input;
   into.output += more.output;
   into.cached_input += more.cached_input;
+  into.cache_creation += more.cache_creation;
 }
 
 function rate(part: number, whole: number): number | null {
@@ -143,7 +149,7 @@ export function computeStats(input: ComputeStatsInput): StatsReport {
     duration_ms: null,
     queue_wait_ms: null,
     cost_usd: 0,
-    tokens: { input: 0, output: 0, cached_input: 0 },
+    tokens: { input: 0, output: 0, cached_input: 0, cache_creation: 0 },
     waiting_for_human: 0,
   };
   const durations: number[] = [];
@@ -192,7 +198,7 @@ export function computeStats(input: ComputeStatsInput): StatsReport {
 
   const perSkill: Record<string, SkillStats> = {};
   for (const [name, entry] of [...skills.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    const s: SkillStats = { jobs: entry.jobs.length, by_status: counter(JOB_STATUSES), by_outcome: counter(JOB_OUTCOMES), success_rate: null, cost_usd: 0, tokens: { input: 0, output: 0, cached_input: 0 }, duration_ms: null, deliveries: entry.deliveries, last_job: null };
+    const s: SkillStats = { jobs: entry.jobs.length, by_status: counter(JOB_STATUSES), by_outcome: counter(JOB_OUTCOMES), success_rate: null, cost_usd: 0, tokens: { input: 0, output: 0, cached_input: 0, cache_creation: 0 }, duration_ms: null, deliveries: entry.deliveries, last_job: null };
     const skillDurations: number[] = [];
     let finished = 0;
     for (const job of entry.jobs) {
@@ -249,8 +255,8 @@ function nonZero(record: Record<string, number>): string {
 }
 
 function tokens(t: Tokens): string {
-  const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k` : String(n));
-  return `in ${k(t.input)} / out ${k(t.output)} / cached ${k(t.cached_input)}`;
+  const k = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(n >= 100_000_000 ? 0 : 1)}M` : n >= 1000 ? `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k` : String(n));
+  return `in ${k(t.input)} / out ${k(t.output)} / cached ${k(t.cached_input)} / cache write ${k(t.cache_creation)}`;
 }
 
 export function formatStats(report: StatsReport): string {
