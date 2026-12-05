@@ -309,7 +309,8 @@ skillhook config set defaults.model sonnet
 | `secrets` | `.env` has mode 600 | `.env` missing or another mode | |
 | `admin token` | `SKILLHOOK_ADMIN_TOKEN` set | unset (admin API localhost-only) | |
 | `skills` | all `SKILL.md` files parse | no skills yet | one or more invalid |
-| `skill <name>` | runner, model, auth type, schedule and cwd (and the `skillhook.yaml` it comes from); a `webhook: false` skill needs no secret | `auth: none` (reports its IP allowlist when present); a name in `env:` that is not set | secret missing (`webhooks will get 503`); cwd does not exist; a shell command whose binary is not on PATH |
+| `skill <name>` | runner, model, auth type, schedule and cwd (and the `skillhook.yaml` it comes from); a `webhook: false` skill needs no secret | `auth: none` (reports its IP allowlist when present); a name in `env:` (or an MCP `${NAME}`) that is not set, hint `skillhook secret set NAME --stdin` | secret missing (`webhooks will get 503`); cwd does not exist; a shell command whose binary is not on PATH |
+| `env` | every name the enabled skills and hooks ask for is set | names missing on this machine, each with the skill or hook that asks for it; the hint is the `skillhook secret set NAME --stdin` for each | |
 | `schedules` | every enabled `schedule:` with its next run | | (`skip` when there is none) |
 | `sleep` (macOS, when schedules exist) | `pmset` reports `sleep 0` | the Mac may sleep; schedules only fire while it is awake | (`skip` when `pmset` is unavailable) |
 | `project <dir>` | the linked repository's `skillhook.yaml` parses; hooks listed | | file missing or invalid; a hook that does not compile (`skip` when nothing is linked) |
@@ -399,6 +400,17 @@ Funnel (and HTTPS certificates) must be enabled for the node once. Open the prin
 ### Webhook answers `503 skill_not_configured`
 
 The env var named by the skill's `secret_env` (default `SKILLHOOK_SECRET_<NAME>`) is not in `.env` or the server environment; the server log says `skill secret missing`. `skillhook doctor` names the variable. Fix with `skillhook secret generate <skill>` (bearer, basic, generic hmac) or `skillhook secret set <ENV_NAME>` (provider secret). No restart is needed.
+
+### Missing environment variables
+
+A skill or hook that lists a name in `env:` (or refers to `${NAME}` in an MCP server) still runs when the name is not set on the machine: tools are written to degrade without their key, so skillhook does not refuse the run. It says so everywhere instead:
+
+- `skillhook env check` lists every enabled skill and hook that asks for a name this machine does not hold, and exits 1 (`--skill S` for one, `--names A,B` for given names, `--json` for scripts). It asks the running server, so the server's own environment counts; `--local` checks in the CLI's process.
+- `skillhook projects list` adds `(env missing: NAME)` to the hook's line, `skillhook skills list` has an `env` column and `skills show` an `env:` line; skill summaries (`GET /skills`, MCP `list_skills`) carry `env: {names, missing}`.
+- `skillhook health` / `doctor` warn on the `skill <name>` row and on one `env` row that names every hook and gives the exact fix.
+- `serve` logs `skill env missing` (warn) for each at startup, and `skill secret missing` (error, reported to Sentry by that static name when it is enabled) once when a project refresh or an edit brings in a hook with a name that is not set.
+
+Fix each with `skillhook secret set NAME --stdin` and pipe the value in (`pbpaste | skillhook secret set NAME --stdin`), so it never lands in shell history; no restart is needed. To stop such a hook from merging before its key is on the machine, let CI ask the machine: `skillhook secret generate env-check` makes `SKILLHOOK_ENV_CHECK_TOKEN`, a token only `GET /env/check?names=…` accepts ([api.md](api.md#get-envcheck)); store it as a CI secret and fail the pull request when a name it adds to `env:` is missing.
 
 ### Provider deliveries answer `401`
 

@@ -33,6 +33,7 @@ const recordFile = path.join(paths.home, "record.json");
 const profileDir = path.join(paths.home, "claude-profile");
 const projectDir = path.join(paths.home, "repo");
 const ADMIN = "admin-token-123";
+const ENV_CHECK = "env-check-token-456";
 
 function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
@@ -62,6 +63,7 @@ beforeAll(async () => {
   });
   ENV_BASE = {
     SKILLHOOK_ADMIN_TOKEN: ADMIN,
+    SKILLHOOK_ENV_CHECK_TOKEN: ENV_CHECK,
     SKILLHOOK_SECRET_HELLO: "hello-secret",
     GH_SECRET: "gh-secret",
     SKILLHOOK_SECRET_FILTERED: "f",
@@ -788,6 +790,40 @@ describe("HTTP surface", () => {
     expect(last.jobs.map((j) => j.id)).not.toContain(stId);
     expect((await fetch(`${base}/jobs/${stId}/answer`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ answer: "x", resume: "maybe" }) })).status).toBe(400);
     expect((await fetch(`${base}/jobs/20200101T000000Z-zzzzzz/answer`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ answer: "x" }) })).status).toBe(404);
+  });
+
+  it("answers GET /env/check with names only, to the admin token or the narrow env-check token", async () => {
+    const proxied = { "x-forwarded-for": "203.0.113.1" };
+    const narrow = { ...proxied, authorization: `Bearer ${ENV_CHECK}` };
+    const admin = { ...proxied, authorization: `Bearer ${ADMIN}` };
+    // No token, a wrong token: nothing.
+    expect((await fetch(`${base}/env/check?names=GH_SECRET`, { headers: proxied })).status).toBe(401);
+    expect((await fetch(`${base}/env/check?names=GH_SECRET`, { headers: { ...proxied, authorization: "Bearer nope" } })).status).toBe(401);
+    // The narrow token answers given names, never a value.
+    const res = await fetch(`${base}/env/check?names=GH_SECRET,NOT_ON_THIS_HOST`, { headers: narrow });
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).not.toContain("gh-secret");
+    expect(JSON.parse(text)).toEqual({ ok: false, missing: ["NOT_ON_THIS_HOST"], names: [{ name: "GH_SECRET", set: true }, { name: "NOT_ON_THIS_HOST", set: false }], fixes: ["skillhook secret set NOT_ON_THIS_HOST --stdin"] });
+    expect(await json(await fetch(`${base}/env/check?names=GH_SECRET&names=SLACK_SECRET`, { headers: narrow }))).toMatchObject({ ok: true, missing: [] });
+    // ...and opens nothing else: not the skill inventory, not another admin route.
+    expect((await fetch(`${base}/env/check`, { headers: narrow })).status).toBe(403);
+    expect((await fetch(`${base}/env/check?skill=hello`, { headers: narrow })).status).toBe(403);
+    expect((await fetch(`${base}/skills`, { headers: narrow })).status).toBe(401);
+    expect((await fetch(`${base}/health/checks`, { headers: narrow })).status).toBe(401);
+    expect((await fetch(`${base}/env/check?names=GH_SECRET`, { method: "POST", headers: narrow })).status).toBe(405);
+    expect((await fetch(`${base}/env/check?names=${encodeURIComponent("bad-name")}`, { headers: narrow })).status).toBe(400);
+    // The admin token also gets what every enabled skill asks for.
+    const all = await json(await fetch(`${base}/env/check`, { headers: admin }));
+    // `sessionfallback` asks for FAKE_CODEX_FAIL_KIND, which this home never sets.
+    expect(all).toMatchObject({ ok: false, missing: ["FAKE_CODEX_FAIL_KIND"], fixes: ["skillhook secret set FAKE_CODEX_FAIL_KIND --stdin"] });
+    expect((all.skills as { name: string; names: string[] }[]).find((s) => s.name === "hello")).toMatchObject({ names: ["FAKE_CLAUDE_RECORD"], missing: [] });
+    expect(await json(await fetch(`${base}/env/check?skill=hello`, { headers: admin }))).toMatchObject({ ok: true, skills: [{ name: "hello" }] });
+    expect((await fetch(`${base}/env/check?skill=nope`, { headers: admin })).status).toBe(404);
+    // Skill summaries carry the same names.
+    const listed = (await json(await fetch(`${base}/skills`, { headers: admin }))) as unknown as { skills: { name: string; env: unknown }[] };
+    expect(listed.skills.find((s) => s.name === "hello")?.env).toEqual({ names: ["FAKE_CLAUDE_RECORD"], missing: [] });
+    expect(listed.skills.find((s) => s.name === "sessionfallback")?.env).toEqual({ names: ["FAKE_CLAUDE_FAIL_KIND", "FAKE_CODEX_FAIL_KIND"], missing: ["FAKE_CODEX_FAIL_KIND"] });
   });
 
   it("serves the cached health report and the quick doctor to admins", async () => {

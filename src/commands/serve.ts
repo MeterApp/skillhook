@@ -23,6 +23,7 @@ import { errorMessage } from "../util.js";
 import { attemptedRecently, autoUpdateEnabled, checkForUpdate, createRestartGate, detectInstall, installedAcceptsConfig, installedVersion, isNewerVersion, lastInstall, releaseNotesUrl, spawnBackgroundRefresh, UPDATE_CHECK_INTERVAL_MS } from "../update.js";
 import { VERSION } from "../version.js";
 import { DaemonSentry } from "../sentry.js";
+import { MissingEnvTracker, secretSetFix, skillEnvStatus } from "../env-check.js";
 import { installDaemonErrorReporting } from "../daemon-errors.js";
 import { bool, num, str, type Ctx } from "./shared.js";
 import { LoopMonitor } from "../loop-monitor.js";
@@ -60,6 +61,22 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
   // The registry reads the live config's switch for cloud-managed skills (ctx.registry() would read a copy loaded once).
   const registry = new SkillRegistry(ctx.paths.skillsDir, { projects: configProjects(ctx.paths), cloudSkillsDir: ctx.paths.cloudSkillsDir, managedEnabled: () => config.cloud.managed_skills });
   registry.onChange((change) => events.emit("skill.changed", change));
+  // A hook that arrives (a project refresh, an edit) asking for an env: name this machine does not hold is logged once
+  // as an error (Sentry gets the static operation name only). Runs still start: tools degrade without the key; the
+  // block is at merge time (GET /env/check, docs/operations.md).
+  const envTracker = new MissingEnvTracker();
+  registry.onChange((change) => {
+    if (change.action === "removed") return;
+    setImmediate(() => {
+      try {
+        const skill = registry.get(change.name);
+        const missing = skill ? envTracker.newlyMissing(skill, ctx.secrets()) : [];
+        if (skill && missing.length) logger.error("skill secret missing", { skill: skill.name, missing_env: missing, ...(skill.source.type === "project" ? { file: skill.source.file } : {}), fix: missing.map(secretSetFix) });
+      } catch {
+        /* an invalid skill is reported where it is loaded */
+      }
+    });
+  });
   const store = ctx.store();
   const deliveryLog = new DeliveryLog(ctx.paths.jobsDir, () => config.deliveries);
   const secrets = () => ctx.secrets();
@@ -115,6 +132,11 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
   for (const error of loaded.errors) logger.error("skill failed to load", { skill: error.name, error: error.error });
   for (const project of loaded.projects) if (!project.error) logger.info("project linked", { dir: project.dir, file: project.file, hooks: project.hooks.map((h) => h.name) });
   const current = secrets();
+  envTracker.prime(loaded.skills, current);
+  for (const skill of loaded.skills) {
+    const missingEnv = skill.enabled ? skillEnvStatus(skill, current).missing : [];
+    if (missingEnv.length) logger.warn("skill env missing", { skill: skill.name, missing_env: missingEnv, fix: missingEnv.map(secretSetFix) });
+  }
   for (const skill of loaded.skills) {
     if (!skill.webhook) continue; // schedule-only: nothing to deliver, no secret needed
     if (skill.auth.type === "none") logger.warn("skill has no authentication", { skill: skill.name });

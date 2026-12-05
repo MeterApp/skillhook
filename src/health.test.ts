@@ -65,7 +65,8 @@ describe("runHealth", () => {
     expect(byName(report, "secrets")).toMatchObject({ status: "ok" });
     expect(byName(report, "admin token")).toMatchObject({ status: "ok" });
     expect(byName(report, "skills")).toMatchObject({ group: "skills", status: "ok", data: { skills: ["alpha", "beta", "cody", "shelly"] } });
-    expect(byName(report, "skill alpha")).toMatchObject({ status: "warn", detail: expect.stringContaining("missing env: MISSING_VAR"), hint: "run: skillhook secret set MISSING_VAR", data: { missing_env: ["MISSING_VAR"] } });
+    expect(byName(report, "skill alpha")).toMatchObject({ status: "warn", detail: expect.stringContaining("missing env: MISSING_VAR"), hint: "run: skillhook secret set MISSING_VAR --stdin", data: { missing_env: ["MISSING_VAR"] } });
+    expect(byName(report, "env")).toMatchObject({ group: "skills", status: "warn", detail: expect.stringContaining("alpha needs MISSING_VAR"), hint: "run: skillhook secret set MISSING_VAR --stdin", data: { missing: ["MISSING_VAR"], skills: [{ name: "alpha", missing: ["MISSING_VAR"] }] } });
     expect(byName(report, "skill beta")).toMatchObject({ status: "ok", detail: expect.stringContaining(`last run succeeded (completed) 2026-09-28T12:00:00.000Z`), data: { last_job: { id: job.id, status: "succeeded", outcome: "completed" } } });
     expect(byName(report, "skill cody")?.detail).toContain("no runs yet");
     expect(byName(report, "skill shelly")).toMatchObject({ status: "fail", detail: expect.stringContaining("definitely-not-a-binary-xyz not found on PATH") });

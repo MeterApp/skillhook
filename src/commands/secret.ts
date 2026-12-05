@@ -4,11 +4,13 @@ import { bool, CommandError, num, promptHidden, str, table, UsageError, type Ctx
 
 export const SECRET_USAGE = `Usage:
   skillhook secret set <NAME|skill|admin> [--value VALUE | --stdin]   store a provider's signing secret
-  skillhook secret generate <NAME|skill|admin> [--force] [--bytes N]  create a random secret (printed once)
+  skillhook secret generate <NAME|skill|admin|env-check> [--force] [--bytes N]  create a random secret (printed once)
   skillhook secret list
   skillhook secret unset <NAME>
 
-<NAME> is an ENV_VAR_NAME, a skill name (resolves to its secret_env) or "admin" (the admin API token).`;
+<NAME> is an ENV_VAR_NAME, a skill name (resolves to its secret_env), "admin" (the admin API token) or "env-check"
+(SKILLHOOK_ENV_CHECK_TOKEN: a token GET /env/check accepts and no other route, for CI that checks a hook's env: names
+are on this machine before it merges).`;
 
 export async function secretCommand(ctx: Ctx): Promise<number> {
   const [sub = "list", name] = ctx.args;

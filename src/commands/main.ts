@@ -8,6 +8,7 @@ import { initCommand, INIT_USAGE } from "./init.js";
 import { serveCommand, SERVE_USAGE } from "./serve.js";
 import { skillsCommand, SKILLS_USAGE } from "./skills.js";
 import { secretCommand, SECRET_USAGE } from "./secret.js";
+import { envCommand, ENV_USAGE } from "./env.js";
 import { runCommand, RUN_USAGE } from "./run.js";
 import { sendCommand, SEND_USAGE } from "./send.js";
 import { healthCommand, HEALTH_USAGE } from "./health.js";
@@ -54,7 +55,8 @@ Setup
 
 Skills (SKILL.md files in ~/.skillhook/skills/<name>/)
   skills list | show <name> | new <name> [options] | add <example> [--as NAME] | examples | validate [name] | path <name>
-  secret set <NAME|skill|admin> [--value V|--stdin] | generate <NAME|skill|admin> [--force] | list | unset <NAME>
+  secret set <NAME|skill|admin> [--value V|--stdin] | generate <NAME|skill|admin|env-check> [--force] | list | unset <NAME>
+  env check [--skill S] [--names A,B] [--local]            Which env: names the skills and hooks ask for are not set on this machine (names only; exits 1)
 
 Projects (a repository's skillhook.yaml: webhook name → shell command, SKILL.md or prompt, version-controlled with the code)
   link [dir] [--no-secret] | unlink <dir>                 Serve the hooks a repository declares (default dir: .); stop serving them
@@ -114,6 +116,7 @@ export const COMMANDS: Record<string, Command> = {
   skill: { run: skillsCommand, usage: SKILLS_USAGE },
   secret: { run: secretCommand, usage: SECRET_USAGE },
   secrets: { run: secretCommand, usage: SECRET_USAGE },
+  env: { run: envCommand, usage: ENV_USAGE },
   run: { run: runCommand, usage: RUN_USAGE },
   send: { run: sendCommand, usage: SEND_USAGE },
   jobs: { run: jobsCommand, usage: JOBS_USAGE },
