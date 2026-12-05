@@ -20,6 +20,7 @@ Related: [security.md](security.md) (authentication), [skills.md](skills.md) (fi
 | `GET` | `/health` | none; admin for details | Liveness. Public callers get `{ok, version}`; admin callers also get `uptime_seconds`, `queue` and `schedules`. |
 | `GET` | `/health/checks` | admin | The grouped health report (`skillhook health`), cached; `?deep=0`, `?network=1`, `?refresh=1`. |
 | `GET` | `/doctor` | admin | The quick report (`skillhook doctor`), cached; `?network=0`, `?refresh=1`. |
+| `GET` | `/env/check` | admin, or `SKILLHOOK_ENV_CHECK_TOKEN` with `?names=` | Which environment variable names are not set on this machine: `?names=A,B` the given ones, otherwise what every enabled skill asks for (`?skill=` one). Names only, never values ([below](#get-envcheck)). |
 | `GET` | `/runners` | admin | Is each runner installed and logged in (what a job checks before it starts); `?refresh=1`. |
 | `GET` | `/accounts` | admin | Every account ([accounts.md](accounts.md)): state, who, plan, usage windows, jobs of the last 24 h, what needs attention; `?usage=1`, `?mcp=1`, `?refresh=1`, `?account=<name>`. |
 | `GET` | `/diagnostics/sentry` | admin | Safe opt-in daemon Sentry status: `{enabled, configured, pending, rate_limited, last_error}`; no DSN or credentials. |
@@ -180,6 +181,8 @@ curl -sS -H "Authorization: Bearer $SKILLHOOK_ADMIN_TOKEN" https://mac.tail1234.
 
 Admin routes accept `Authorization: Bearer <SKILLHOOK_ADMIN_TOKEN>`. Without a token they are allowed only for direct loopback connections that carry no proxy header (`X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Real-IP`, `CF-Connecting-IP`, `Forwarded`, `Via`, `Tailscale-User-Login`, `ngrok-trace-id`); that is how the CLI and the MCP server talk to the local server. Through a tunnel the token is mandatory. If no token is configured the response is `401 unauthorized` with the message `admin endpoints need SKILLHOOK_ADMIN_TOKEN (run: skillhook secret generate admin)`; with a token configured but absent or wrong it is `admin token required`.
 
+`GET /env/check` also accepts the narrow `SKILLHOOK_ENV_CHECK_TOKEN`, with `?names=` only; no other route does.
+
 The Sentry verification route (`POST /diagnostics/sentry`) additionally requires an explicitly configured admin token even for a direct loopback caller. Its read-only status route follows the usual admin policy. See [Sentry operations](operations.md#sentry-daemon-error-reporting).
 
 ## `GET /health`
@@ -199,6 +202,20 @@ The report of [`skillhook health`](operations.md#health): `{checks, ok, summary,
 ## `GET /doctor`
 
 The quick flavour, as `skillhook doctor` prints it: `GET /health/checks?deep=0` with `network` on by default (`?network=0` to turn it off).
+
+## `GET /env/check`
+
+What `skillhook env check` prints: which environment variable names are set on this machine (a non-empty value in `<home>/.env` or the server's environment). Never a value.
+
+- `?names=A,B` (repeatable, at most 200 names): `{ok, missing, names: [{name, set}], fixes}`.
+- Without `names` (admin only): every enabled skill and hook that asks for a name (its `env:` list and the `${NAME}` references of its MCP servers), `{ok, missing, skills: [{name, source, file, names, missing}], fixes}`; `?skill=<name>` checks one (`404 unknown_skill`).
+
+`fixes` holds `skillhook secret set NAME --stdin` for every missing name. Besides the admin token, the route accepts `Authorization: Bearer <SKILLHOOK_ENV_CHECK_TOKEN>` (made by `skillhook secret generate env-check`), and only with `?names=` (`403 names_required` otherwise). No other route accepts that token, so CI can hold it to check, before a pull request that adds a name to `env:` merges, that the name is on the machine that serves the hook:
+
+```bash
+curl -fsS -H "Authorization: Bearer $SKILLHOOK_ENV_CHECK_TOKEN" "https://mac.tail1234.ts.net/env/check?names=STRIPE_KEY,INTERCOM_TOKEN"
+# {"ok":false,"missing":["INTERCOM_TOKEN"],"names":[{"name":"STRIPE_KEY","set":true},{"name":"INTERCOM_TOKEN","set":false}],"fixes":["skillhook secret set INTERCOM_TOKEN --stdin"]}
+```
 
 ## `GET /runners`
 

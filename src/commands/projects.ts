@@ -74,7 +74,8 @@ function hookLines(ops: Ops, project: LoadedProject, baseUrl: string): string[] 
     const summary = skillSummary(hook, ops.config, secrets);
     const auth = summary.auth as { type: string; configured: boolean; how: string };
     const kind = hook.source.type === "project" ? hook.source.kind : "skill";
-    return `  ${hook.name.padEnd(24)} ${String(summary.runner).padEnd(6)} ${kind.padEnd(6)} ${`${auth.type}${auth.configured ? "" : " (secret missing)"}`.padEnd(22)} ${webhookUrl(baseUrl, hook.name)}`;
+    const env = summary.env as { missing: string[] };
+    return `  ${hook.name.padEnd(24)} ${String(summary.runner).padEnd(6)} ${kind.padEnd(6)} ${`${auth.type}${auth.configured ? "" : " (secret missing)"}`.padEnd(22)} ${webhookUrl(baseUrl, hook.name)}${env.missing.length && hook.enabled ? `  (env missing: ${env.missing.join(", ")})` : ""}`;
   });
   for (const error of project.errors) lines.push(`  ✗ ${error.name}: ${error.error.split("\n")[0]}`);
   if (project.skills.length) lines.push(`  skills: ${project.skills.map((s) => `@${s.name} ${displayPath(s.dir)}${s.error ? " ✗" : s.hooks.length ? ` (${s.hooks.join(", ")})` : " (no hook)"}`).join("; ")}`);

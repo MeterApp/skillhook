@@ -6,7 +6,8 @@ import { ConfigError, configExists, HOT_CONFIG_KEYS, RESTART_CONFIG_KEYS, update
 import { DELIVERY_OUTCOMES, readDeliveryBody, type DeliveryLog, type DeliveryOutcome } from "./delivery-log.js";
 import { collectAccounts } from "./account-report.js";
 import { AccountStateStore } from "./accounts.js";
-import { ADMIN_TOKEN_ENV, readEnvFile, type Secrets } from "./env.js";
+import { ADMIN_TOKEN_ENV, ENV_CHECK_TOKEN_ENV, readEnvFile, type Secrets } from "./env.js";
+import { checkEnv, parseEnvNames, skillEnvStatus } from "./env-check.js";
 import { baseRunEnv } from "./runners/env.js";
 import { EVENT_TYPES, type Events } from "./events.js";
 import type { LinkStatusView } from "./cloud/link.js";
@@ -314,6 +315,8 @@ export function skillSummary(skill: Skill, config: Config, secrets: Secrets): Re
     timeout_seconds: settings.timeoutSeconds,
     path: `/hooks/${skill.name}`,
     auth: { type: skill.auth.type, secret_env: secretEnv ?? null, configured: secretEnv ? Boolean(secrets[secretEnv]) : true, how: describeAuth(skill.auth) },
+    /** The environment variables the skill asks for (`env:` and MCP `${NAME}` references) and which are not set here: names only. */
+    env: skillEnvStatus(skill, secrets),
     when: skill.config.when?.map(describeCondition) ?? [],
     webhook: skill.webhook,
     schedule: skill.schedule ? { cron: skill.schedule.cron, timezone: skill.schedule.timezone, catch_up: skill.schedule.catch_up, overlap: skill.schedule.overlap, next_run_at: skill.enabled ? (nextRun(skill.schedule.spec, new Date(), skill.schedule.timezone)?.toISOString() ?? null) : null } : null,
@@ -754,6 +757,29 @@ export function createServer(deps: ServerDeps): Server {
       const network = quick ? url.searchParams.get("network") !== "0" : url.searchParams.get("network") === "1";
       const { report, cached } = await deps.health.get({ deep, network, refresh: url.searchParams.get("refresh") === "1" });
       return send(res, 200, { ...report, cached });
+    }
+    if (segments[0] === "env" && segments.length === 2 && segments[1] === "check") {
+      // The admin token, or SKILLHOOK_ENV_CHECK_TOKEN: a token CI can hold that opens this route and no other, and with
+      // it only `?names=`. The answer is names and whether each is set: never a value.
+      const narrowToken = deps.secrets()[ENV_CHECK_TOKEN_ENV];
+      const presented = parseAuthorizationScheme(headers.authorization, "Bearer");
+      const narrow = Boolean(narrowToken && presented && safeEqual(presented, narrowToken));
+      if (!narrow) requireAdmin(headers, req, viaProxy, ip);
+      if (method !== "GET") throw new HttpError(405, "method_not_allowed", "use GET");
+      const rawNames = url.searchParams.getAll("names");
+      const skillName = url.searchParams.get("skill") ?? undefined;
+      if (narrow && (!rawNames.length || skillName !== undefined)) throw new HttpError(403, "names_required", `${ENV_CHECK_TOKEN_ENV} checks given names only: GET /env/check?names=A,B`);
+      if (rawNames.length && skillName !== undefined) throw new HttpError(400, "bad_request", "give names or skill, not both");
+      let names: string[] | undefined;
+      try {
+        names = rawNames.length ? parseEnvNames(rawNames) : undefined;
+      } catch (error) {
+        throw new HttpError(400, "bad_request", errorMessage(error));
+      }
+      if (names && !names.length) throw new HttpError(400, "bad_request", "names is empty");
+      const skills = names ? [] : registry.list().skills;
+      if (skillName !== undefined && !skills.some((s) => s.name === skillName)) throw new HttpError(404, "unknown_skill", "unknown skill");
+      return send(res, 200, checkEnv({ skills, secrets: deps.secrets(), names, skill: skillName }));
     }
     if (segments[0] === "config" && (segments.length === 1 || (segments.length === 2 && segments[1] === "reload"))) {
       requireAdmin(headers, req, viaProxy, ip);

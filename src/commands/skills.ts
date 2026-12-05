@@ -66,10 +66,13 @@ async function listSkills(ctx: Ctx): Promise<number> {
     const s = summaries[i] as Record<string, unknown>;
     const auth = s.auth as { type: string; configured: boolean };
     const trigger = skill.webhook ? webhookUrl(baseUrl, skill.name) : `(schedule ${skill.schedule?.cron})`;
-    return [skill.name, skill.enabled ? String(s.runner) : "(disabled)", String(s.model ?? "default"), skill.webhook ? `${auth.type}${auth.configured ? "" : " (secret missing)"}` : "schedule only", sourceLabel(skill, ctx.paths.skillsDir), trigger];
+    const env = s.env as { missing: string[] };
+    return [skill.name, skill.enabled ? String(s.runner) : "(disabled)", String(s.model ?? "default"), skill.webhook ? `${auth.type}${auth.configured ? "" : " (secret missing)"}` : "schedule only", skill.enabled && env.missing.length ? `missing ${env.missing.join(", ")}` : "ok", sourceLabel(skill, ctx.paths.skillsDir), trigger];
   });
   const lines: string[] = [];
-  if (rows.length) lines.push(table(rows, ["skill", "runner", "model", "auth", "source", `url (${source})`]));
+  if (rows.length) lines.push(table(rows, ["skill", "runner", "model", "auth", "env", "source", `url (${source})`]));
+  const missingEnv = [...new Set(loaded.skills.flatMap((skill, i) => (skill.enabled ? (summaries[i]!.env as { missing: string[] }).missing : [])))];
+  if (missingEnv.length) lines.push(`env missing on this machine: ${missingEnv.join(", ")} (store each with: skillhook secret set NAME --stdin; see skillhook env check)`);
   else lines.push(`No skills in ${ctx.paths.skillsDir}. Create one with: skillhook skills new <name>, or link a repository's skillhook.yaml with: skillhook link <dir>`);
   for (const error of loaded.errors) lines.push(`✗ ${error.name}: ${error.error.split("\n")[0]}`);
   ctx.print(lines.join("\n"), { skills: summaries.map((s) => ({ ...s, url: webhookUrl(baseUrl, String(s.name)) })), errors: loaded.errors, base_url: baseUrl, base_url_source: source });
@@ -81,6 +84,7 @@ async function showSkill(ctx: Ctx, name: string): Promise<number> {
   const skill = ops.registry.get(name);
   if (!skill) throw new CommandError(`No skill named "${name}" in ${ctx.paths.skillsDir}`);
   const summary = skillSummary(skill, ops.config, ops.secrets());
+  const env = summary.env as { names: string[]; missing: string[] };
   const { baseUrl } = await resolveBaseUrl(ops);
   const content = readFileSync(skill.file, "utf8");
   const human = [
@@ -90,6 +94,7 @@ async function showSkill(ctx: Ctx, name: string): Promise<number> {
     `  runner:  ${summary.runner}${summary.model ? ` (${summary.model})` : ""}${summary.effort ? ` effort=${summary.effort}` : ""}`,
     `  cwd:     ${summary.cwd}`,
     ...(skill.webhook ? [`  auth:    ${describeAuth(skill.auth)}${(summary.auth as { configured: boolean }).configured ? "" : "  ← secret missing"}`] : ["  webhook: none (schedule only)"]),
+    ...(env.names.length ? [`  env:     ${env.names.map((n) => (env.missing.includes(n) ? `${n} (missing)` : n)).join(", ")}${env.missing.length ? `  ← secret missing: skillhook secret set ${env.missing[0]} --stdin` : ""}`] : []),
     ...(skill.schedule ? [`  schedule: ${skill.schedule.cron} (${skill.schedule.timezone}); catch_up ${skill.schedule.catch_up}, overlap ${skill.schedule.overlap}; next ${(summary.schedule as { next_run_at: string | null }).next_run_at ?? "never"}`] : []),
     ...(skill.config.when?.length ? [`  when:    ${(summary.when as string[]).join("; ")}`] : []),
     ...(skill.source.type === "project" ? [`  source:  ${displayPath(skill.source.file)} (hook ${skill.name}, ${skill.source.kind === "run" ? "shell command" : skill.source.kind === "prompt" ? "inline prompt" : `SKILL.md at ${displayPath(skill.dir)}`})`] : []),
