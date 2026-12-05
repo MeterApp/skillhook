@@ -4,7 +4,7 @@ import { signRequest } from "./auth.js";
 import { adminRequest, findRunningServer, localBaseUrl } from "./client.js";
 import { loadConfig, readRawConfig, setConfigValue, type Config, type RunnerName } from "./config.js";
 import { DeliveryLog } from "./delivery-log.js";
-import { ADMIN_TOKEN_ENV, defaultSecretEnvFor, loadSecrets, readEnvFile, upsertEnvVar, type Secrets } from "./env.js";
+import { ADMIN_TOKEN_ENV, defaultSecretEnvFor, ENV_CHECK_TOKEN_ENV, loadSecrets, readEnvFile, upsertEnvVar, type Secrets } from "./env.js";
 import { findExample, writeProjectTemplate, type TemplateWrite } from "./examples.js";
 import { parseFrontmatter, stringifyFrontmatter } from "./frontmatter.js";
 import { generateSecret } from "./ids.js";
@@ -64,6 +64,7 @@ export function skillhookManagesSecret(auth: NormalizedAuth): boolean {
 /** Resolves `admin`, a skill name, or an ENV_VAR_NAME to the env var that holds the secret. */
 export function resolveSecretName(ops: Ops, name: string): { env: string; skill?: Skill } {
   if (name === "admin") return { env: ADMIN_TOKEN_ENV };
+  if (name === "env-check") return { env: ENV_CHECK_TOKEN_ENV };
   if (/^[A-Z_][A-Z0-9_]*$/.test(name)) return { env: name };
   if (isValidSkillName(name)) {
     const skill = ops.registry.get(name);

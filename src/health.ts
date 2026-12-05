@@ -19,6 +19,7 @@ import { accountAttention } from "./account-report.js";
 import { AccountStateStore, listAccounts, poolFor, refNames, withAccountEnv } from "./accounts.js";
 import { checkAccountReadiness, CLAUDE_TOKEN_REFUSED, claudeLoginWorks, claudeMethod } from "./readiness.js";
 import { skillEnvNames } from "./skills.js";
+import { checkEnv, missingEnvNames, secretSetFix } from "./env-check.js";
 import { baseRunEnv, CLAUDE_API_KEY_VARS, claudeConfigDir, withClaudeAuth, withClaudeConfigDir } from "./runners/env.js";
 import { commandParts } from "./runners/types.js";
 import { nextRun } from "./schedule.js";
@@ -274,8 +275,8 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
       const scheduleNote = skill.schedule ? `, schedule ${skill.schedule.cron} (${skill.schedule.timezone})` : "";
       const found: { status: CheckStatus; problem: string; hint: string }[] = [];
       if (!isDirectory(settings.cwd)) found.push({ status: "fail", problem: "cwd does not exist", hint: "cwd does not exist" });
-      const missingEnv = skillEnvNames(skill.config).filter((name) => secrets[name] === undefined);
-      if (missingEnv.length) found.push({ status: "warn", problem: `missing env: ${missingEnv.join(", ")}`, hint: `run: skillhook secret set ${missingEnv[0]}` });
+      const missingEnv = skill.enabled ? missingEnvNames(skillEnvNames(skill.config), secrets) : [];
+      if (missingEnv.length) found.push({ status: "warn", problem: `missing env: ${missingEnv.join(", ")}`, hint: `run: ${secretSetFix(missingEnv[0]!)}` });
       if (settings.runner === "shell") {
         const spec = skill.config.shell?.command;
         const binary = Array.isArray(spec) ? commandParts(spec).command : undefined;
@@ -296,6 +297,12 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
       else check("skills", `skill ${skill.name}`, status, `${settings.runner}${settings.model ? ` ${settings.model}` : ""}, auth ${auth.type}${scheduleNote}, ${where}${lastNote}${suffix}`, hints[0], data);
     }
   }
+
+  // One row for every env: name an enabled skill or hook asks for that this machine does not hold (names only).
+  const envReport = checkEnv({ skills: loaded.skills, secrets });
+  const envGaps = (envReport.skills ?? []).filter((s) => s.missing.length);
+  if (envGaps.length) check("skills", "env", "warn", `missing on this machine: ${envGaps.map((s) => `${s.name} needs ${s.missing.join(", ")}`).join("; ")} (those runs go without them)`, envReport.fixes.map((fix) => `run: ${fix}`).join("  |  "), { missing: envReport.missing, skills: envGaps.map((s) => ({ name: s.name, missing: s.missing, file: s.file })) });
+  else if (envReport.skills?.length) check("skills", "env", "ok", `every name the skills ask for is set (${[...new Set(envReport.skills.flatMap((s) => s.names))].length} name(s))`);
 
   const scheduled = loaded.skills.filter((skill) => skill.schedule && skill.enabled);
   if (scheduled.length) {
