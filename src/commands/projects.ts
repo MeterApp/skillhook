@@ -3,7 +3,8 @@ import path from "node:path";
 import { setConfigValue } from "../config.js";
 import { cloneDestination, cloneRemote, parseRemote, type RemoteSpec } from "../project-clone.js";
 import { refreshProjectDir } from "../project-refresh.js";
-import { PROJECT_FILE_NAMES, type LoadedProject } from "../projects.js";
+import { checkProject } from "../project-check.js";
+import { loadProject, PROJECT_FILE_NAMES, type LoadedProject } from "../projects.js";
 import { createOps, describeProject, initProject, linkProject, listProjects, resolveBaseUrl, webhookUrl, type LinkResult, type Ops } from "../ops.js";
 import { skillSummary } from "../server.js";
 import { displayPath } from "../util.js";
@@ -21,6 +22,10 @@ export const PROJECTS_USAGE = `Usage:
                                             write a whole operating loop instead: hooks for issues labelled \`agent\`, Sentry
                                             alerts, a daily review and a health probe, with their skills in .claude/skills
   skillhook projects add|remove <dir>       the same as link / unlink
+  skillhook projects check [dir] [--strict] check a repository's ${PROJECT_FILE_NAMES[0]} where it is written, without a
+                                            server or secrets: exits 1 on what the server would refuse, and with --strict
+                                            on warnings too (a missing script, auth: none, one person's home path). Run it
+                                            before committing the file, in a pre-commit hook and in CI
 
 A project's ${PROJECT_FILE_NAMES[0]} maps webhook names to what runs: a shell command (run:), a SKILL.md in the
 repository (skill:) or inline instructions (prompt:). It is version-controlled with the repository; the hooks
@@ -41,6 +46,8 @@ export async function projectsCommand(ctx: Ctx): Promise<number> {
       return unlink(ctx, target);
     case "init":
       return init(ctx, target);
+    case "check":
+      return check(ctx, target);
     default:
       throw new UsageError(`Unknown projects subcommand "${sub}"`, PROJECTS_USAGE);
   }
@@ -188,6 +195,20 @@ async function unlink(ctx: Ctx, target: string | undefined): Promise<number> {
   return result.removed ? 0 : 1;
 }
 
+/** `skillhook projects check [dir] [--strict]`: never touches the home, the server or the secrets. */
+function check(ctx: Ctx, target: string | undefined): number {
+  const result = checkProject(loadProject(target ?? "."));
+  const strict = bool(ctx.flags, "strict");
+  const failed = result.errors.length > 0 || (strict && result.warnings.length > 0);
+  const lines = [
+    ...result.errors.map((e) => `✗ ${e.name}: ${e.error}`),
+    ...result.warnings.map((w) => `! ${w.name}: ${w.warning}`),
+    failed ? "" : `✓ ${displayPath(result.file)}: ${result.hooks.length} hook(s)${result.warnings.length ? `, ${result.warnings.length} warning(s)` : ""}`,
+  ].filter(Boolean);
+  ctx.print(lines.join("\n"), { ok: !failed, file: result.file, hooks: result.hooks, errors: result.errors, warnings: result.warnings, strict });
+  return failed ? 1 : 0;
+}
+
 async function init(ctx: Ctx, target: string | undefined): Promise<number> {
   const ops = createOps(ctx.paths, { env: ctx.io.env });
   let result: ReturnType<typeof initProject>;
@@ -210,6 +231,6 @@ async function init(ctx: Ctx, target: string | undefined): Promise<number> {
     ];
     return printLinked(ctx, ops, result.link, intro, { file: result.file, written: result.written, template: { name: str(ctx.flags, "template"), ...t } });
   }
-  const intro = result.written ? [`Wrote ${displayPath(result.file)} with a starter hook; edit it, then commit it with the repository.`] : [`${displayPath(result.file)} already exists (pass --force to overwrite it).`];
+  const intro = result.written ? [`Wrote ${displayPath(result.file)} with a starter hook; edit it, check it with skillhook projects check --strict (add that to CI or a pre-commit hook), then commit it with the repository.`] : [`${displayPath(result.file)} already exists (pass --force to overwrite it).`];
   return printLinked(ctx, ops, result.link, intro, { file: result.file, written: result.written });
 }

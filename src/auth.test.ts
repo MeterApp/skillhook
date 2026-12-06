@@ -135,6 +135,12 @@ describe("verifyRequest", () => {
     expect(verifyRequest(auth, secrets, request({}, { ip: "::ffff:100.64.1.2" })).ok).toBe(true);
     expect(verifyRequest(auth, secrets, request({}, { ip: "203.0.113.9" }))).toMatchObject({ ok: false, status: 403 });
   });
+
+  it("does not blame allow_ips for a caller that hung up before its address was read", () => {
+    const auth = normalizeAuth("demo", { type: "none", allow_ips: ["localhost"] });
+    expect(verifyRequest(auth, secrets, request({}, { ip: "unknown" }))).toMatchObject({ ok: false, status: 408, code: "client_gone" });
+    expect(verifyRequest(normalizeAuth("demo", { type: "none" }), secrets, request({}, { ip: "unknown" })).ok).toBe(true);
+  });
 });
 
 describe("ipMatches", () => {

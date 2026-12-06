@@ -220,7 +220,7 @@ when:
 
 ## IP allow-lists
 
-`allow_ips` (any auth type) is checked before signatures. Entries can be exact IPv4/IPv6 addresses, `localhost`, or IPv4 CIDR ranges (`100.64.0.0/10`). IPv4-mapped IPv6 (`::ffff:…`) and `::1` are normalized. The address checked is the forwarded client address (`X-Forwarded-For`, `X-Real-IP` or `CF-Connecting-IP`) when the request arrived through a loopback proxy and `trust_proxy` is on, otherwise the socket address. Rejections return `403 ip_not_allowed`.
+`allow_ips` (any auth type) is checked before signatures. Entries can be exact IPv4/IPv6 addresses, `localhost`, or IPv4 CIDR ranges (`100.64.0.0/10`). IPv4-mapped IPv6 (`::ffff:…`) and `::1` are normalized. The address checked is the forwarded client address (`X-Forwarded-For`, `X-Real-IP` or `CF-Connecting-IP`) when the request arrived through a loopback proxy and `trust_proxy` is on, otherwise the socket address, as read when the connection was accepted. Rejections return `403 ip_not_allowed`; a request whose caller hung up before the server could read its address (the server was blocked longer than the caller waited) returns `408 client_gone` instead.
 
 ## Secrets
 
@@ -264,7 +264,7 @@ Recommendations for skill authors:
 |---|---|---|---|
 | Requests per IP per minute | 120 | `rate_limit.requests_per_minute` | `429 rate_limited` |
 | Failed authentications per IP per minute | 10 | `rate_limit.auth_failures_per_minute` | `429 too_many_failures` (on webhook routes) |
-| Request body | 1 048 576 bytes | `max_body_bytes` | `413 payload_too_large` (checked on `Content-Length` and while streaming) |
+| Request body | 26 214 400 bytes (25 MiB) | `max_body_bytes` | `413 payload_too_large` (checked on `Content-Length` and while streaming) |
 | Synchronous wait | 120 s | `max_wait_seconds` | `?wait=` is clamped |
 | Jobs running at once | 2 | `concurrency` | queued |
 | Jobs per skill at once | 1 | `skillhook.concurrency` in SKILL.md | queued |

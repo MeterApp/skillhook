@@ -60,7 +60,7 @@ Processing order:
 
 1. Rate limit per client IP.
 2. Skill lookup: unknown, disabled or malformed name -> `404 unknown_skill`; a schedule-only skill (`webhook: false`) -> `404 schedule_only`; a `SKILL.md` that fails to parse -> `500 invalid_skill` (details in the server log).
-3. Body read: a `Content-Length` or streamed size above `max_body_bytes` (1 MiB) -> `413 payload_too_large`.
+3. Body read: a `Content-Length` or streamed size above `max_body_bytes` (25 MiB) -> `413 payload_too_large`.
 4. Authentication per the skill's `auth`: `403 ip_not_allowed`, `401 <code>`, or `503 skill_not_configured` when the secret env var is missing. After `rate_limit.auth_failures_per_minute` (10) failures from one IP within a minute the answer becomes `429 too_many_failures`.
 5. Body parsing by content type (JSON, form, text, binary; see [skills.md](skills.md#what-the-agent-receives)).
 6. Slack skills only: `{"type":"url_verification","challenge":"…"}` -> `200 {"challenge":"…"}`, no job.
@@ -596,6 +596,7 @@ Query: `since=<24h|7d|2w|ISO-8601>` (default: everything on disk, newest 5000 jo
 | 401 | `missing_token`, `invalid_token`, `missing_credentials`, `invalid_credentials`, `missing_signature`, `invalid_signature`, `missing_timestamp`, `invalid_timestamp`, `stale_timestamp` | Webhook authentication failed. |
 | 401 | `unauthorized` | Admin route without a valid token. |
 | 403 | `ip_not_allowed` | Client IP not in the skill's `allow_ips`. |
+| 408 | `client_gone` | The skill has `allow_ips`, but the caller hung up before the server read its address (the server was blocked longer than the caller waited; see the `responsiveness` and `memory` health checks). Not counted as an authentication failure. |
 | 404 | `unknown_skill`, `unknown_job`, `unknown_artifact`, `unknown_delivery`, `not_found` | |
 | 404 | `schedule_only` | The skill has `webhook: false`; it runs only on its `schedule:`. |
 | 405 | `method_not_allowed` | |

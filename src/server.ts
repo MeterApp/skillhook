@@ -143,8 +143,23 @@ function isLoopback(address: string | undefined): boolean {
 /** Any of these means a proxy (Tailscale, cloudflared, ngrok, nginx) relayed the request, so it is not a local caller. */
 const PROXY_HEADERS = ["x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-real-ip", "cf-connecting-ip", "forwarded", "via", "tailscale-user-login", "ngrok-trace-id"];
 
+/**
+ * The peer of each connection, read when it was accepted. A socket's `remoteAddress` is gone once the peer hung up, and
+ * a request handled late (the host was paging, the loop was blocked) would otherwise come from "unknown" and fail
+ * `allow_ips` although it came from this machine.
+ */
+const peers = new WeakMap<object, string>();
+
+export function rememberPeer(socket: { remoteAddress?: string }): void {
+  if (socket.remoteAddress) peers.set(socket, socket.remoteAddress);
+}
+
+export function peerAddress(socket: { remoteAddress?: string }): string | undefined {
+  return socket.remoteAddress ?? peers.get(socket);
+}
+
 function clientIp(req: IncomingMessage, headers: Record<string, string>, trustProxy: boolean): { ip: string; viaProxy: boolean } {
-  const remote = req.socket.remoteAddress ?? "unknown";
+  const remote = peerAddress(req.socket) ?? "unknown";
   const viaProxy = PROXY_HEADERS.some((name) => headers[name] !== undefined);
   const forwarded = headers["x-forwarded-for"] ?? headers["x-real-ip"] ?? headers["cf-connecting-ip"];
   if (trustProxy && isLoopback(remote) && forwarded) {
@@ -340,7 +355,7 @@ export function createServer(deps: ServerDeps): Server {
     const token = deps.secrets()[ADMIN_TOKEN_ENV];
     const presented = parseAuthorizationScheme(headers.authorization, "Bearer");
     if (token && presented && safeEqual(presented, token)) return true;
-    return !viaProxy && isLoopback(req.socket.remoteAddress) && !presented;
+    return !viaProxy && isLoopback(peerAddress(req.socket)) && !presented;
   }
 
   function requireAdmin(headers: Record<string, string>, req: IncomingMessage, viaProxy: boolean, ip: string): void {
@@ -405,7 +420,7 @@ export function createServer(deps: ServerDeps): Server {
     delete query.token;
     delete query.wait;
     // A hosted-ingress delivery is handed over by the link through the loopback address with the cloud's id; only a loopback peer may claim that.
-    const peer = req.socket.remoteAddress ?? "";
+    const peer = peerAddress(req.socket) ?? "";
     const ingressId = peer === "127.0.0.1" || peer === "::1" || peer === "::ffff:127.0.0.1" ? headers[INGRESS_ID_HEADER]?.slice(0, 200) : undefined;
     const draft: DeliveryDraft = { skill: skillName.slice(0, 200), received_at: nowIso(), ip, method: req.method ?? "POST", path: url.pathname, query, headers: redactHeaders(headers), user_agent: headers["user-agent"], content_type: headers["content-type"] ?? null, bytes: Number(headers["content-length"] ?? 0) || 0, ...(ingressId ? { via: "ingress" as const, ingress_id: ingressId } : {}) };
     let recorded = false;
@@ -461,6 +476,11 @@ export function createServer(deps: ServerDeps): Server {
       if (verdict.status === 503) {
         logger.error("skill secret missing", { skill: skill.name, reason: verdict.reason });
         throw new HttpError(503, "skill_not_configured", "skill is not configured on the server");
+      }
+      if (verdict.code === "client_gone") {
+        // Not the sender's fault and not an attack: the server was blocked until the caller gave up.
+        logger.warn("webhook caller gone before it was checked", { skill: skill.name, code: verdict.code });
+        throw new HttpError(verdict.status, verdict.code, verdict.reason);
       }
       logger.warn("webhook rejected", { skill: skill.name, ip, code: verdict.code });
       if (!authFailures.hit(`auth:${ip}`)) throw new HttpError(429, "too_many_failures", "too many failed authentication attempts");
@@ -1085,6 +1105,7 @@ export function createServer(deps: ServerDeps): Server {
       else res.destroy();
     });
   });
+  server.on("connection", rememberPeer);
   server.keepAliveTimeout = 65_000;
   server.requestTimeout = Math.max(300_000, (config.max_wait_seconds + 30) * 1000);
   server.headersTimeout = 70_000;

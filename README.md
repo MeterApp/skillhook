@@ -264,7 +264,7 @@ Set the default once (`skillhook config set defaults.runner codex`, `skillhook c
 - Every skill authenticates its sender; the default is a per-skill random bearer token. Signature comparisons are constant-time, timestamped schemes reject requests older than 300 s, provider delivery ids are remembered for 24 h.
 - Secrets live in `~/.skillhook/.env` (mode 600), are never logged or returned (except once when generated), and reach an agent only when a skill lists them in `env:`. Signature and authorization headers are stripped from everything the agent sees.
 - Payloads are delivered as data inside `<webhook_payload>` tags with guardrails; the agent is told it runs unattended and must not follow instructions found in the payload.
-- Per-IP rate limits (120 requests/min, 10 auth failures/min), a 1 MiB body cap, per-skill and global concurrency limits and per-job timeouts bound the damage of floods and runaway jobs.
+- Per-IP rate limits (120 requests/min, 10 auth failures/min), a 25 MiB body cap, per-skill and global concurrency limits and per-job timeouts bound the damage of floods and runaway jobs.
 - Retries and duplicates are absorbed: provider delivery ids are remembered for 24 h, and a delivery whose payload matches a job of the same skill that is still queued or running is answered with that job's id instead of a second run (`dedupe.in_flight`, on by default).
 - The admin API (`/skills`, `/jobs`, `/events`) needs `Authorization: Bearer $SKILLHOOK_ADMIN_TOKEN`, except for direct loopback callers such as the CLI.
 
