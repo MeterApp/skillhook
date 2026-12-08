@@ -17,7 +17,7 @@ import { AccountStateStore, getAccount, isLimited, nearLimitWindows, orderPool, 
 import type { ReadinessCache, RunnerReadiness } from "./readiness.js";
 import { prepareRun, resolveRunSettings } from "./run.js";
 import { buildRunEnv, claudeConfigDir } from "./runners/env.js";
-import { classifyFailure, type FailureKind, type FallbackConfig, type FallbackTrigger, type JobFailure } from "./runners/failure.js";
+import { classifyFailure, type FailureKind, type FallbackTrigger, type JobFailure } from "./runners/failure.js";
 import type { RunnerOutcome, StreamState } from "./runners/index.js";
 import { lastLines } from "./runners/types.js";
 import type { SkillRegistry } from "./registry.js";
