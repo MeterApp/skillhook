@@ -1,7 +1,7 @@
 import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { getAccount, refNames, runnerOfAccounts, withAccountEnv } from "./accounts.js";
+import { getAccount, refNames, runnerOfAccounts, taskTargets, withAccountEnv } from "./accounts.js";
 import { cliCredentialEnv } from "./cli-manager.js";
 import type { Config, RunnerName } from "./config.js";
 import type { Secrets } from "./env.js";
@@ -55,9 +55,15 @@ export interface RunOverrides {
 /** Skill config wins over server defaults; explicit CLI/API overrides win over both. */
 export function resolveRunSettings(skill: Skill, config: Config, overrides: RunOverrides = {}): RunSettings {
   // A skill that names an account but no runner runs on the account's runner.
-  const runner = overrides.runner ?? runnerOfAccounts(config, overrides.account ? [overrides.account] : []) ?? skill.config.runner ?? runnerOfAccounts(config, refNames(skill.config.account)) ?? config.defaults.runner;
-  const model = overrides.model ?? skill.config.model ?? config.defaults.model;
-  const effort = overrides.effort ?? skill.config.effort ?? config.defaults.effort;
+  const named = overrides.runner ?? runnerOfAccounts(config, overrides.account ? [overrides.account] : []) ?? skill.config.runner ?? runnerOfAccounts(config, refNames(skill.config.account));
+  // A skill that names neither runs on the runner its kind of work prefers (`task:` → `tasks.<name>.runners[0]`).
+  const targets = taskTargets(skill, config);
+  const runner = named ?? targets[0]?.runner ?? config.defaults.runner;
+  // On a runner its task lists, the entry's model and effort apply. `defaults.model` belongs to `defaults.runner`: a
+  // task's other runner uses its own default model rather than a name it does not know.
+  const viaTask = targets.find((target) => target.runner === runner);
+  const model = overrides.model ?? skill.config.model ?? viaTask?.model ?? (viaTask && runner !== config.defaults.runner ? undefined : config.defaults.model);
+  const effort = overrides.effort ?? skill.config.effort ?? viaTask?.effort ?? config.defaults.effort;
   const timeoutSeconds = skill.config.timeout_seconds ?? config.defaults.timeout_seconds;
   const cwd = expandTilde(overrides.cwd ?? skill.config.cwd ?? config.defaults.cwd ?? skill.dir);
   return { runner, model, effort, timeoutSeconds, cwd };

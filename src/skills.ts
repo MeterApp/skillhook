@@ -3,7 +3,7 @@ import path from "node:path";
 import { z } from "zod";
 import type { DefinitionSummary } from "./definitions.js";
 import { parseFrontmatter } from "./frontmatter.js";
-import { AccountRefSchema, ClaudePermissionModeSchema, CodexSandboxSchema, CommandSpecSchema, RunnerNameSchema, type RunnerName } from "./config.js";
+import { AccountRefSchema, TaskNameSchema, ClaudePermissionModeSchema, CodexSandboxSchema, CommandSpecSchema, RunnerNameSchema, type RunnerName } from "./config.js";
 import { FallbackSchema, RetrySchema } from "./runners/failure.js";
 import { defaultSecretEnvFor, isSkillhookCredential } from "./env.js";
 import { isValidTimeZone, parseCron, type CronSpec } from "./schedule.js";
@@ -174,6 +174,8 @@ export type ClaudeOptions = z.infer<typeof ClaudeOptionsSchema>;
 export const SkillhookBlockSchema = z
   .object({
     runner: RunnerNameSchema.optional(),
+    /** The kind of work this is (`coding`, `audit`, …): the machine's `tasks.<name>.runners` then says which runner it prefers and which take over, so one setting moves every skill of a kind. `runner:` and `fallback:` here win; a machine that does not define the task uses its defaults. */
+    task: TaskNameSchema.optional(),
     /** The account the run uses (`skillhook accounts`), or a pool of accounts of one runner tried in turn: `work` or `[work, personal]`. Sets the runner when `runner` is not given. Default: `defaults.accounts.<runner>`, else the machine's own login. */
     account: AccountRefSchema.optional(),
     /** Passed to `claude --model` / `codex -m`. Aliases (`opus`, `sonnet`, `haiku`) or full ids. */

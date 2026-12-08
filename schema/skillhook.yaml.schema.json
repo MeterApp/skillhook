@@ -164,6 +164,10 @@
               "shell"
             ]
           },
+          "task": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$"
+          },
           "account": {
             "anyOf": [
               {
@@ -815,6 +819,7 @@
                   "type": "string",
                   "enum": [
                     "not_ready",
+                    "near_limit",
                     "auth",
                     "usage_limit",
                     "rate_limit",

@@ -81,6 +81,8 @@ export const AccountConfigSchema = z
 export type AccountConfig = z.infer<typeof AccountConfigSchema>;
 
 /** One account, or a pool of accounts of the same runner tried in turn. */
+/** The name of a kind of work (`task:` in a skill, a key of `tasks` here): `coding`, `audit`, `support-reply`. */
+export const TaskNameSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,39}$/, "Expected lowercase letters, digits, - and _ (at most 40, starting with a letter or digit)");
 export const AccountRefSchema = z.union([AccountNameSchema, z.array(AccountNameSchema).min(1).max(20)]);
 export type AccountRef = z.infer<typeof AccountRefSchema>;
 
@@ -108,6 +110,13 @@ export const ConfigSchema = z
       })
       .strict()
       .prefault({}),
+    /**
+     * Which runner each kind of work prefers: `{ "coding": { "runners": ["claude", "codex"] }, "audit": { "runners": ["codex", "claude"] } }`.
+     * A skill names its kind with `task:`. The first runner is the one it runs on; the next ones take over, in order, as a
+     * `fallback:` would (`on`, default `defaults.fallback.on` plus `near_limit`: also when every account of the preferred
+     * runner is close to a usage limit and the next runner has one with usage left). The skill's own `runner:` and `fallback:` win.
+     */
+    tasks: z.record(TaskNameSchema, FallbackSchema).default({}),
     /** Named logins of Claude Code and Codex (`skillhook accounts`). A skill picks one or a pool with `account:`. */
     accounts: z.record(AccountNameSchema, AccountConfigSchema).default({}),
     account_policy: z

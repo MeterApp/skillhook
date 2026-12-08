@@ -11,7 +11,7 @@ import { Events } from "./events.js";
 import { JobStore } from "./jobs.js";
 import { silentLogger } from "./logger.js";
 import { createManualJob } from "./manual.js";
-import { JobQueue } from "./queue.js";
+import { fallbackPolicy, JobQueue } from "./queue.js";
 import { ReadinessCache } from "./readiness.js";
 import { SkillRegistry } from "./registry.js";
 import { resolveRunSettings, prepareRun } from "./run.js";
@@ -121,6 +121,9 @@ describe("accounts: configuration and environment", () => {
     };
     // Usage left first (less used band first, then least recently picked), then the near-full ones (most left first), then limited.
     expect(orderPool(Object.keys(states), states, "balanced", { now, avoidPercent: 90 })).toEqual(["reset", "fresh", "half", "fullWeek", "full5h", "limited"]);
+    // Near a limit, `balanced` spreads too: the account running nothing goes before the one with more left that already runs jobs.
+    expect(orderPool(["fullWeek", "full5h", "half"], states, "balanced", { now, avoidPercent: 90, inFlight: { fullWeek: 2, half: 1 } })).toEqual(["half", "full5h", "fullWeek"]);
+    expect(orderPool(["fullWeek", "full5h"], states, "ordered", { now, avoidPercent: 90, inFlight: { fullWeek: 2 } })).toEqual(["fullWeek", "full5h"]);
     // `ordered` keeps the listed order among accounts with usage left, but still moves near-full ones back.
     expect(orderPool(Object.keys(states), states, "ordered", { now, avoidPercent: 90 })).toEqual(["reset", "half", "fresh", "fullWeek", "full5h", "limited"]);
     // Without a threshold only an actual limit moves an account back.
@@ -369,6 +372,109 @@ describe("accounts: the queue picks, fails over and remembers", () => {
     const next = order[2] as string;
     states.update(next, { usage: { fetched_at: new Date().toISOString(), windows: [{ id: "seven_day", label: "weekly", used_percent: 95, resets_at: new Date(Date.now() + 3 * 86_400_000).toISOString() }] } });
     expect(await run(1)).not.toEqual([next]);
+    await queue.shutdown();
+  });
+
+  it("sees a window fill while a run is still going, so the next job starts elsewhere", async () => {
+    // `ordered` always takes a, unless a is known to be near a limit: only the notice of the run still going says so.
+    const { paths, config, store, registry, queue, events, dir } = setup({ a: { runner: "claude" }, b: { runner: "claude" } }, { concurrency: 2, account_policy: { strategy: "ordered" } });
+    writeFileSync(path.join(dir("a"), "windows.json"), JSON.stringify({ five_hour: 0.93, seven_day: 0.4 }));
+    writeSkill(paths, "pooled", `description: Pooled.\nskillhook:\n  account: [a, b]\n  concurrency: 2\n  env: [FAKE_CLAUDE_SLEEP_MS]\n  auth:\n    type: none`);
+    writeEnv(paths, { FAKE_CLAUDE_SLEEP_MS: "1500" });
+    const updates: string[] = [];
+    const noticed = new Promise<void>((resolve) =>
+      events.on("account.updated", ({ data }) => {
+        updates.push(`${data.account}:${data.reason}`);
+        if (data.account === "a") resolve();
+      }),
+    );
+    const first = createManualJob({ config, store }, { skill: registry.get("pooled")!, payload: {}, trigger: "cli" });
+    queue.enqueue(first);
+    await noticed;
+    expect(store.require(first.id)).toMatchObject({ status: "running", account: "a" });
+    const states = new AccountStateStore(paths.jobsDir);
+    expect(states.get("a").usage?.windows).toEqual([expect.objectContaining({ id: "five_hour", label: "5h", used_percent: 93 }), expect.objectContaining({ id: "seven_day", used_percent: 40 })]);
+    const second = createManualJob({ config, store }, { skill: registry.get("pooled")!, payload: {}, trigger: "cli" });
+    queue.enqueue(second);
+    expect(await queue.waitFor(second.id, 20_000)).toMatchObject({ status: "succeeded", account: "b" });
+    expect(await queue.waitFor(first.id, 20_000)).toMatchObject({ status: "succeeded", account: "a" });
+    // The run's last notice said the same figures a moment later: one event for a, not two.
+    expect(updates.filter((u) => u === "a:usage")).toHaveLength(1);
+    await queue.shutdown();
+  });
+
+  it("hands a job to the next runner when every account of its own is near a limit (near_limit), 5-hour or weekly", async () => {
+    const near = (id: string, label: string) => ({ usage: { fetched_at: new Date().toISOString(), windows: [{ id, label, used_percent: 94, resets_at: new Date(Date.now() + 3_600_000).toISOString() }] } });
+    const { paths, config, store, registry, queue } = setup({ a: { runner: "claude" }, b: { runner: "claude" }, pro: { runner: "codex" } }, { defaults: { accounts: { claude: ["a", "b"], codex: "pro" } } });
+    writeSkill(paths, "spills", `description: Spills.\nskillhook:\n  fallback: {runners: [{runner: codex, model: gpt-test}], on: [near_limit]}\n  auth: {type: none}`);
+    writeSkill(paths, "stays", `description: Stays.\nskillhook:\n  fallback: {runners: [codex]}\n  auth: {type: none}`);
+    const states = new AccountStateStore(paths.jobsDir);
+    const run = async (name: string, overrides = {}) => {
+      const job = createManualJob({ config, store }, { skill: registry.get(name)!, payload: {}, trigger: "cli", ...overrides });
+      queue.enqueue(job);
+      return queue.waitFor(job.id, 20_000);
+    };
+    // One account still has usage left: nothing moves.
+    states.update("a", near("five_hour", "5h"));
+    expect(await run("spills")).toMatchObject({ status: "succeeded", runner: "claude", account: "b" });
+    // Both near a limit (one by its 5-hour window, one by its weekly one): Codex has usage left and takes the job.
+    states.update("b", near("seven_day", "weekly"));
+    states.update("a", near("five_hour", "5h"));
+    const moved = await run("spills");
+    expect(moved).toMatchObject({ status: "succeeded", runner: "codex", account: "pro", model: "gpt-test", runner_requested: "claude" });
+    expect(moved?.runner_reason).toMatch(/^fallback: claude is near its usage limits \((a: 5h|b: weekly) 94%\)$/);
+    expect(moved?.attempts).toBeUndefined();
+    // Without the trigger the job runs on the account with the most left, as before.
+    expect(await run("stays")).toMatchObject({ status: "succeeded", runner: "claude" });
+    // An account a person named for the run stays.
+    expect(await run("spills", { overrides: { account: "a" } })).toMatchObject({ status: "succeeded", runner: "claude", account: "a" });
+    // A runner that is near its limits too is no better: the job stays where it was asked.
+    states.update("pro", near("secondary", "weekly"));
+    expect(await run("spills")).toMatchObject({ status: "succeeded", runner: "claude" });
+    await queue.shutdown();
+  });
+
+  it("runs each kind of work on the runner its task prefers, and on the next one when that is near its limits", async () => {
+    const { paths, config, store, registry, queue } = setup(
+      { a: { runner: "claude" }, pro: { runner: "codex" }, audit: { runner: "codex" } },
+      { defaults: { model: "opus", accounts: { claude: "a", codex: "pro" } }, tasks: { coding: { runners: ["claude", "codex"] }, audit: { runners: [{ runner: "codex", model: "gpt-audit", effort: "high", account: "audit" }, "claude"] }, strict: { runners: ["claude", "codex"], on: ["not_ready"] } } },
+    );
+    const record = path.join(paths.home, "codex.json");
+    writeEnv(paths, { FAKE_CODEX_RECORD: record });
+    for (const [name, block] of Object.entries({ code: "task: coding", check: "task: audit", pinned: "task: audit\n  runner: claude", other: "task: research", firm: "task: strict", own: "task: coding\n  fallback: {runners: [codex]}" })) {
+      writeSkill(paths, name, `description: ${name}.\nskillhook:\n  ${block}\n  env: [FAKE_CODEX_RECORD]\n  auth: {type: none}`);
+    }
+    const skill = (name: string) => registry.get(name)!;
+    // The task's first runner, with that entry's model, effort and account; the skill's own runner wins; an unknown task changes nothing.
+    expect(resolveRunSettings(skill("code"), config)).toMatchObject({ runner: "claude", model: "opus" });
+    expect(resolveRunSettings(skill("check"), config)).toMatchObject({ runner: "codex", model: "gpt-audit", effort: "high" });
+    expect(resolveRunSettings(skill("pinned"), config)).toMatchObject({ runner: "claude", model: "opus" });
+    expect(resolveRunSettings(skill("other"), config)).toMatchObject({ runner: "claude", model: "opus" });
+    // `defaults.model` is the default runner's: a task's other runner without a model of its own uses its own default.
+    expect(resolveRunSettings(skill("code"), config, { runner: "codex" }).model).toBeUndefined();
+    expect(poolFor(skill("check"), config, "codex")).toEqual(["audit"]);
+    expect(poolFor(skill("check"), config, "claude")).toEqual(["a"]);
+    // The rest of the list takes over like a fallback, also when the runner before is near its limits; `on` and the skill's own `fallback:` narrow that.
+    expect(fallbackPolicy(skill("code"), config)).toMatchObject({ runners: [{ runner: "claude" }, { runner: "codex" }], on: ["not_ready", "near_limit"] });
+    expect(fallbackPolicy(skill("firm"), config).on).toEqual(["not_ready"]);
+    expect(fallbackPolicy(skill("own"), config)).toEqual({ runners: [{ runner: "codex" }], on: ["not_ready"] });
+    expect(fallbackPolicy(skill("other"), config)).toEqual({ runners: [], on: ["not_ready"] });
+
+    const run = async (name: string) => {
+      const job = createManualJob({ config, store }, { skill: skill(name), payload: {}, trigger: "cli" });
+      queue.enqueue(job);
+      return queue.waitFor(job.id, 20_000);
+    };
+    expect(await run("check")).toMatchObject({ status: "succeeded", runner: "codex", account: "audit", model: "gpt-audit" });
+    expect(await run("code")).toMatchObject({ status: "succeeded", runner: "claude", account: "a", model: "opus" });
+    // Claude's only account is at 96% of its 5-hour window: coding goes to Codex, without Claude's model name.
+    new AccountStateStore(paths.jobsDir).update("a", { usage: { fetched_at: new Date().toISOString(), windows: [{ id: "five_hour", label: "5h", used_percent: 96, resets_at: new Date(Date.now() + 3_600_000).toISOString() }] } });
+    const moved = await run("code");
+    expect(moved).toMatchObject({ status: "succeeded", runner: "codex", account: "pro", runner_requested: "claude", runner_reason: "fallback: claude is near its usage limits (a: 5h 96%)" });
+    expect(moved?.model).toBeUndefined();
+    expect((JSON.parse(readFileSync(record, "utf8")) as { args: string[] }).args).not.toContain("-m");
+    // A task that only moves when the runner cannot run at all stays on Claude.
+    expect(await run("firm")).toMatchObject({ status: "succeeded", runner: "claude", account: "a" });
     await queue.shutdown();
   });
 

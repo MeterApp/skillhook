@@ -85,7 +85,9 @@ Before a job runs, the queue goes through the pool:
    1. Accounts with usage left.
    2. Accounts with a usage window (5-hour or weekly) at or above `account_policy.usage_avoid_percent` (90 by
       default). They are close to a limit, so a run started there is likely to be cut off partway through its
-      session. The one with the most left goes first. Set the threshold to `100` to turn this tier off.
+      session. The one with the most left goes first; with `balanced`, the one running the fewest jobs goes before
+      that, so the jobs that have to start there do not all drain one window. Set the threshold to `100` to turn
+      this tier off.
    3. Accounts that hit a limit whose reset has not come yet.
 
    Within the first tier, `account_policy.strategy: balanced` (the default) spreads the load. It picks the account
@@ -101,6 +103,9 @@ Before a job runs, the queue goes through the pool:
    readiness check: not logged in, login expired, token missing, CLI not installed. The check is cached for
    `health.readiness_cache_seconds`.
 3. **Run** as the first account left. The job records `account`, and `runner_reason` lists the skipped accounts.
+   When that account is in the second tier (every account with more left was skipped), a skill whose `task:` or
+   `fallback:` allows `near_limit` first asks its next runner: if that one has an account with usage left, the job
+   runs there instead ([below](#which-runner-for-which-work)).
 4. **Fail over.** When the run fails for an account reason (`auth`, `usage_limit`) before the agent produced anything,
    the pool's next usable account runs the same job. The failed run stays in `attempts` with its account. Turn this
    off with `account_policy.failover: false`. Only after that does `retry:` (same account) or `fallback:` (another
@@ -128,9 +133,55 @@ The queue writes it to `jobs/.accounts.json` (`accounts reset <name>` forgets it
 - **A failed login**, until the account's next success.
 - **Usage windows.** Every Claude Code run reports how much of its 5-hour and weekly windows is used, even a run the
   plan refused: Claude Code's `rate_limit_event` carries every window in `unifiedWindows` (its `utilization`, reset
-  time and status), and the queue records each one. Codex runs do not report windows. For a Codex pool, or for
+  time and status), and the queue records each one as the run prints it, not only when the run ends: a run that
+  works for an hour can take a 5-hour window from 80% to 100%, and the jobs that start meanwhile must see that.
+  Codex runs do not report windows. For a Codex pool, or for
   accounts also used outside skillhook, set `account_policy.usage_poll_minutes` (for example `15`). `balanced` and
   `usage_avoid_percent` then work from current figures.
+
+## Which runner for which work
+
+Claude Code for the coding, Codex for the audits: say it once on the machine, and name the kind of work in each skill.
+
+```json
+{
+  "tasks": {
+    "coding": { "runners": ["claude", "codex"] },
+    "audit": { "runners": [{ "runner": "codex", "model": "gpt-6.1-sol", "effort": "high" }, "claude"] }
+  }
+}
+```
+
+```yaml
+skillhook:
+  task: audit        # in SKILL.md, or per hook in skillhook.yaml
+```
+
+- **The first runner of the list runs the job**, with that entry's `model`, `effort` and `account` when it has them
+  (an account, else the runner's `defaults.accounts`). `defaults.model` belongs to `defaults.runner`: a task's other
+  runner uses its own default model unless the entry or the skill names one.
+- **The next ones take over, in order**, exactly as a [`fallback:`](runners.md#fallback-and-retry) would, in the
+  cases `on` lists. The default is `defaults.fallback.on` (else `not_ready`) plus `near_limit`:
+  - `not_ready`: the runner is not installed or logged in, or every one of its accounts is limited or logged out.
+  - `near_limit`: every usable account of the runner has a usage window, 5-hour or weekly, at or above
+    `account_policy.usage_avoid_percent`, so a run started there would likely be cut off, and the next runner has an
+    account with usage left. A runner that is near its limits too is passed over; when none is better the job runs
+    where the task prefers. The job records `runner_requested` and
+    `runner_reason: "fallback: claude is near its usage limits (work: 5h 94%)"`.
+  - `usage_limit`, `auth`, `rate_limit`, `crash`: after a run failed that way before the agent produced anything.
+
+  Write `"on": ["not_ready"]` in a task whose work should only leave its runner when that runner cannot run at all.
+- **A skill's own settings win**: `runner:` (or an `account:` of another runner) keeps the skill there, and its
+  `fallback:` replaces the task's list. `skillhook run <skill> --runner … --account …` wins over both, and an
+  account named for one run never hands the job on.
+- A skill whose `task:` the machine does not define runs as if it had none, so a repository can name its kinds of
+  work before every machine has an opinion about them.
+- `near_limit` works in any `fallback:` too, without a task: `fallback: { runners: [codex], on: [not_ready, near_limit] }`.
+
+```bash
+skillhook config set tasks.audit '{"runners": ["codex", "claude"]}'
+skillhook run nightly-audit --dry-run        # shows the runner, model and account it would use
+```
 
 ## Usage and plan
 
@@ -281,6 +332,7 @@ account of each attempt.
     "pro": { "runner": "codex", "share_from": "~/.codex" }
   },
   "defaults": { "accounts": { "claude": ["work", "personal"], "codex": "pro" } },
+  "tasks": { "coding": { "runners": ["claude", "codex"] }, "audit": { "runners": ["codex", "claude"] } },
   "account_policy": { "strategy": "balanced", "usage_avoid_percent": 90, "failover": true, "limited_cooldown_minutes": 60, "usage_poll_minutes": 0, "usage_warn_percent": 85, "notify": "none" }
 }
 ```
