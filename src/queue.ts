@@ -13,7 +13,7 @@ import type { ManagedSkills } from "./cloud/managed.js";
 import { assertProjectCommit, assertProjectDefinition, refreshProject, refreshProjectDir, webhookPolicy } from "./project-refresh.js";
 import { answerQuestion, readTimeline, type JobAnswer, type JobQuestion, type ProgressEntry } from "./progress.js";
 import { deriveOutcome, resolveJobResponse } from "./response.js";
-import { AccountStateStore, getAccount, isLimited, orderPool, poolFor, stateAfterRun, usageFromRun, type AccountState } from "./accounts.js";
+import { AccountStateStore, getAccount, isLimited, nearLimitWindows, orderPool, poolFor, stateAfterRun, taskTargets, usageFromRun, usageMoved, type AccountState, type RunnerTarget } from "./accounts.js";
 import type { ReadinessCache, RunnerReadiness } from "./readiness.js";
 import { prepareRun, resolveRunSettings } from "./run.js";
 import { buildRunEnv, claudeConfigDir } from "./runners/env.js";
@@ -57,6 +57,8 @@ interface Target {
 /** Why no account of a pool can run now, for the job's error. */
 interface PoolVerdict {
   account?: string;
+  /** The chosen account's windows at or above `usage_avoid_percent` ("5h 92%"): every account with more left was skipped. */
+  near?: string;
   /** One line per account that was skipped. */
   skipped: string[];
   /** Every account was unusable for an account reason (logged out, limited, missing). */
@@ -75,10 +77,30 @@ interface AttemptResult {
   rateLimits?: StreamState["rateLimits"];
 }
 
-/** The skill's `fallback:` (else `defaults.fallback`), with the default trigger. */
-function fallbackPolicy(skill: Skill, config: Config): { runners: FallbackConfig["runners"]; on: FallbackTrigger[] } {
-  const spec = skill.config.fallback ?? config.defaults.fallback;
-  return { runners: spec?.runners ?? [], on: spec?.on ?? ["not_ready"] };
+/**
+ * The runners that may take over and when: the skill's `fallback:`, else the runners its `task:` prefers (in that
+ * order, whenever the machine-wide fallback would step in and also when the runner before is near its usage limits:
+ * an order of preference means the next one is welcome), else `defaults.fallback`. Default trigger: `not_ready`.
+ */
+export function fallbackPolicy(skill: Skill, config: Config): { runners: RunnerTarget[]; on: FallbackTrigger[]; task?: boolean } {
+  const own = skill.config.fallback;
+  const task = own ? [] : taskTargets(skill, config);
+  if (task.length) {
+    const on = (skill.config.task ? config.tasks[skill.config.task]?.on : undefined) ?? [...new Set<FallbackTrigger>([...(config.defaults.fallback?.on ?? ["not_ready"]), "near_limit"])];
+    return { runners: task, on, task: true };
+  }
+  const spec = own ?? config.defaults.fallback;
+  return { runners: (spec?.runners ?? []).map((entry) => (typeof entry === "string" ? { runner: entry } : { ...entry })), on: spec?.on ?? ["not_ready"] };
+}
+
+/**
+ * The model a job takes to another runner: the target's own. Without one, a `fallback:` target keeps the job's model
+ * (as it always did), and a task's runner gets the skill's `model:` or else its own default: the model of the runner
+ * before it is not one it knows.
+ */
+function modelFor(target: RunnerTarget, policy: { task?: boolean }, skill: Skill): Partial<JobRecord> {
+  if (target.model) return { model: target.model };
+  return policy.task ? { model: skill.config.model } : {};
 }
 
 interface Running {
@@ -94,6 +116,8 @@ interface Running {
   clock?: { pause(waitUntil?: string): void; resume(): void };
 }
 
+/** An unchanged usage reading is said again on the bus once the last one is this old, so "read … ago" stays true. */
+const USAGE_NEWS_MS = 60_000;
 const STDOUT_KEEP = 32 * 1024 * 1024;
 const KILL_GRACE_MS = 10_000;
 /** How often the progress files of running jobs are read. */
@@ -390,14 +414,14 @@ export class JobQueue extends EventEmitter {
    * `exclude`d, and those whose readiness check fails. The account it returns is reserved for the job at once
    * (`last_picked_at`, and counted as running), so the next pick, even of a job starting at the same moment, rotates on.
    */
-  private pickAccount(jobId: string, pool: string[], exclude: Set<string>): Promise<PoolVerdict> {
-    const pick = this.picking.then(() => this.pickAccountNow(jobId, pool, exclude));
+  private pickAccount(jobId: string, pool: string[], exclude: Set<string>, need?: "usage_left"): Promise<PoolVerdict> {
+    const pick = this.picking.then(() => this.pickAccountNow(jobId, pool, exclude, need));
     this.picking = pick.catch(() => undefined);
     return pick;
   }
 
-  private async pickAccountNow(jobId: string, pool: string[], exclude: Set<string>): Promise<PoolVerdict> {
-    const verdict = await this.choosePoolAccount(jobId, pool, exclude);
+  private async pickAccountNow(jobId: string, pool: string[], exclude: Set<string>, need?: "usage_left"): Promise<PoolVerdict> {
+    const verdict = await this.choosePoolAccount(jobId, pool, exclude, need);
     if (verdict.account) {
       this.accountOf.set(jobId, verdict.account);
       try {
@@ -409,7 +433,8 @@ export class JobQueue extends EventEmitter {
     return verdict;
   }
 
-  private async choosePoolAccount(jobId: string, pool: string[], exclude: Set<string>): Promise<PoolVerdict> {
+  /** With `need: "usage_left"`, an account with a window at or above `usage_avoid_percent` is skipped too. */
+  private async choosePoolAccount(jobId: string, pool: string[], exclude: Set<string>, need?: "usage_left"): Promise<PoolVerdict> {
     const { config } = this.deps;
     const home = path.dirname(this.deps.store.jobsDir);
     const states = this.accountStates.all();
@@ -432,29 +457,39 @@ export class JobQueue extends EventEmitter {
         skipped.push(`${name}: usage limit until ${states[name]?.limited_until}`);
         continue;
       }
-      if (!this.deps.readiness) return { account: name, skipped };
+      const near = nearLimitWindows(states[name], config.account_policy.usage_avoid_percent);
+      if (near && need === "usage_left") {
+        skipped.push(`${name}: near its usage limit (${near})`);
+        continue;
+      }
+      const chosen = (): PoolVerdict => ({ account: name, skipped, ...(near ? { near } : {}) });
+      if (!this.deps.readiness) return chosen();
       try {
         readiness = await this.deps.readiness.get(account.runner, { account });
       } catch {
         skipped.push(`${name}: readiness check failed`);
         continue;
       }
-      if (readiness.ready) return { account: name, skipped };
+      if (readiness.ready) return chosen();
       skipped.push(`${name}: ${readiness.detail}${readiness.hint ? ` (${readiness.hint})` : ""}`);
     }
     return { skipped, ...(readiness ? { readiness } : {}) };
   }
 
-  /** The first usable runner of `candidates` other than `exclude` (`shell` only for a skill that has a command), with an account of its pool when it has one. */
-  private async firstReady(jobId: string, candidates: FallbackConfig["runners"], exclude: Set<RunnerName>, skill: Skill): Promise<Target | undefined> {
+  /**
+   * The first usable runner of `candidates` other than `exclude` (`shell` only for a skill that has a command), with an
+   * account of its pool when it has one. With `need: "usage_left"`, a runner whose accounts are all near a limit is
+   * passed over (one without accounts has no known usage, so it counts as having some left).
+   */
+  private async firstReady(jobId: string, candidates: RunnerTarget[], exclude: Set<RunnerName>, skill: Skill, need?: "usage_left"): Promise<Target | undefined> {
     for (const entry of candidates) {
-      const target: Target = typeof entry === "string" ? { runner: entry } : { ...entry };
+      const target: Target = { ...entry };
       const candidate = target.runner;
       if (exclude.has(candidate)) continue;
       if (candidate === "shell" && !skill.config.shell?.command) continue;
       const pool = poolFor(skill, this.deps.config, candidate, target.account);
       if (pool.length) {
-        const verdict = await this.pickAccount(jobId, pool, new Set());
+        const verdict = await this.pickAccount(jobId, pool, new Set(), need);
         if (verdict.account) return { ...target, account: verdict.account };
         continue;
       }
@@ -468,6 +503,23 @@ export class JobQueue extends EventEmitter {
     return undefined;
   }
 
+  /**
+   * A usage notice from a run that is still going: the account's windows are kept at once, so the picks made while a
+   * long run fills its 5-hour window see it fill, not the reading of the last run that ended.
+   */
+  private noteUsage(job: JobRecord, rateLimits: NonNullable<StreamState["rateLimits"]>): void {
+    if (!job.account) return;
+    try {
+      const before = this.accountStates.get(job.account);
+      const patch = usageFromRun(before, rateLimits);
+      if (!usageMoved(before.usage, patch.usage as AccountState["usage"])) return;
+      const state = this.accountStates.update(job.account, patch);
+      this.events.emit("account.updated", { account: job.account, reason: "usage", state });
+    } catch (error) {
+      this.deps.logger.warn("could not record the account's usage", { job: job.id, account: job.account, error: errorMessage(error) });
+    }
+  }
+
   /** Writes what the attempt taught about its account to `jobs/.accounts.json` and says so on the bus when it matters. */
   private recordAccount(job: JobRecord, attempt: AttemptResult): void {
     if (!job.account) return;
@@ -477,8 +529,9 @@ export class JobQueue extends EventEmitter {
       const failure = attempt.failure && (attempt.status === "failed" || attempt.status === "timed_out") ? attempt.failure : undefined;
       const usage = usageFromRun(before, attempt.rateLimits);
       const state = this.accountStates.update(job.account, { ...stateAfterRun({ jobId: job.id, ok, failure, cooldownMinutes: this.deps.config.account_policy.limited_cooldown_minutes, rateLimits: attempt.rateLimits }), ...usage });
-      // A run's windows are news too: for a `claude setup-token` account they are the only reading there is.
-      const reason = failure?.kind === "usage_limit" ? "limited" : failure?.kind === "auth" ? "auth_failed" : ok && (before.limited_until || before.last_failure) ? "recovered" : usage.usage ? "usage" : undefined;
+      // A run's windows are news too: for a `claude setup-token` account they are the only reading there is. Not twice,
+      // though: the notice the run printed a moment ago already said the same figures (noteUsage).
+      const reason = failure?.kind === "usage_limit" ? "limited" : failure?.kind === "auth" ? "auth_failed" : ok && (before.limited_until || before.last_failure) ? "recovered" : usage.usage && (usageMoved(before.usage, usage.usage as AccountState["usage"]) || !(Date.now() - Date.parse(before.usage?.fetched_at ?? "") < USAGE_NEWS_MS)) ? "usage" : undefined;
       if (ok && before.last_failure) this.accountStates.update(job.account, { last_failure: undefined });
       if (reason) {
         if (reason !== "usage") this.deps.logger.warn(`account ${reason.replace("_", " ")}`, { job: job.id, account: job.account, ...(state.limited_until ? { until: state.limited_until } : {}) });
@@ -597,7 +650,20 @@ export class JobQueue extends EventEmitter {
     }
     if (pool.length) {
       const verdict = await this.pickAccount(job.id, pool, triedAccounts);
-      if (verdict.account) {
+      // The best account left is close to a limit (5-hour or weekly): a runner that still has usage left takes the job
+      // instead, when the skill's task or fallback says so. An account a person named for this run stays.
+      const roomier = verdict.account && verdict.near && !sessionResume && !job.account_requested && policy.on.includes("near_limit") ? await this.firstReady(job.id, policy.runners, tried, skill, "usage_left") : undefined;
+      if (roomier) {
+        const why = `${running.job.runner} is near its usage limits (${verdict.account}: ${verdict.near})`;
+        logger.info("accounts near their usage limits; using the next runner", { job: job.id, skill: job.skill, runner: running.job.runner, fallback: roomier.runner, account: roomier.account, detail: why });
+        tried.add(roomier.runner);
+        if (roomier.account) {
+          triedAccounts.add(roomier.account);
+          this.accountOf.set(job.id, roomier.account);
+        } else this.accountOf.delete(job.id);
+        running.job = store.update(job.id, { runner: roomier.runner, ...modelFor(roomier, policy, skill), ...(roomier.effort ? { effort: roomier.effort } : {}), account: roomier.account, runner_requested: running.job.runner, runner_reason: `fallback: ${why}` });
+        this.events.emit("job.updated", { job: running.job, fields: ["runner", "model", "effort", "account", "runner_requested", "runner_reason"] });
+      } else if (verdict.account) {
         triedAccounts.add(verdict.account);
         if (verdict.skipped.length) logger.info("account pool: skipped accounts", { job: job.id, account: verdict.account, skipped: verdict.skipped });
         running.job = store.update(job.id, { account: verdict.account, ...(verdict.skipped.length ? { runner_reason: `account ${verdict.account}; skipped ${verdict.skipped.join("; ")}` } : {}) });
@@ -613,7 +679,7 @@ export class JobQueue extends EventEmitter {
         logger.warn("no usable account; using the fallback", { job: job.id, skill: job.skill, runner: running.job.runner, fallback: alternative.runner, account: alternative.account, detail: why });
         tried.add(alternative.runner);
         if (alternative.account) triedAccounts.add(alternative.account);
-        running.job = store.update(job.id, { runner: alternative.runner, ...(alternative.model ? { model: alternative.model } : {}), ...(alternative.effort ? { effort: alternative.effort } : {}), ...(alternative.account ? { account: alternative.account } : {}), runner_requested: running.job.runner, runner_reason: `fallback: ${why}` });
+        running.job = store.update(job.id, { runner: alternative.runner, ...modelFor(alternative, policy, skill), ...(alternative.effort ? { effort: alternative.effort } : {}), ...(alternative.account ? { account: alternative.account } : {}), runner_requested: running.job.runner, runner_reason: `fallback: ${why}` });
         this.events.emit("job.updated", { job: running.job, fields: ["runner", "model", "effort", "account", "runner_requested", "runner_reason"] });
       }
     } else if (this.deps.readiness && running.job.runner !== "shell") {
@@ -632,7 +698,7 @@ export class JobQueue extends EventEmitter {
         logger.warn("runner not ready; using the fallback", { job: job.id, skill: job.skill, runner: running.job.runner, fallback: alternative.runner, detail: readiness.detail });
         tried.add(alternative.runner);
         if (alternative.account) triedAccounts.add(alternative.account);
-        running.job = store.update(job.id, { runner: alternative.runner, ...(alternative.model ? { model: alternative.model } : {}), ...(alternative.effort ? { effort: alternative.effort } : {}), ...(alternative.account ? { account: alternative.account } : {}), runner_requested: running.job.runner, runner_reason: `fallback: ${running.job.runner} ${readiness.detail}` });
+        running.job = store.update(job.id, { runner: alternative.runner, ...modelFor(alternative, policy, skill), ...(alternative.effort ? { effort: alternative.effort } : {}), ...(alternative.account ? { account: alternative.account } : {}), runner_requested: running.job.runner, runner_reason: `fallback: ${running.job.runner} ${readiness.detail}` });
         this.events.emit("job.updated", { job: running.job, fields: ["runner", "model", "effort", "account", "runner_requested", "runner_reason"] });
       }
     }
@@ -666,7 +732,7 @@ export class JobQueue extends EventEmitter {
           if (alternative) {
             tried.add(alternative.runner);
             patch.runner = alternative.runner;
-            if (alternative.model) patch.model = alternative.model;
+            Object.assign(patch, modelFor(alternative, policy, skill));
             if (alternative.effort) patch.effort = alternative.effort;
             patch.account = alternative.account;
             if (alternative.account) triedAccounts.add(alternative.account);
@@ -758,12 +824,17 @@ export class JobQueue extends EventEmitter {
       errFile.write(`\n--- attempt ${index + 1} (${runner.name}) ---\n`);
     }
 
+    let seenRateLimits: StreamState["rateLimits"];
     const feedLine = (line: string) => {
       if (!runner.onLine) return;
       try {
         runner.onLine(line, state);
       } catch {
         /* ignore parser errors */
+      }
+      if (state.rateLimits && state.rateLimits !== seenRateLimits) {
+        seenRateLimits = state.rateLimits;
+        this.noteUsage(running.job, state.rateLimits);
       }
       if (state.sessionId && running.job.session_id !== state.sessionId) {
         recordInHandler({ session_id: state.sessionId, resume_command: runner.resumeCommand?.(state.sessionId, invocation.cwd, invocation.env) }, ["session_id", "resume_command"]);

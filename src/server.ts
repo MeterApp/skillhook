@@ -324,6 +324,8 @@ export function skillSummary(skill: Skill, config: Config, secrets: Secrets): Re
     description: skill.description,
     enabled: skill.enabled,
     runner: settings.runner,
+    /** The kind of work the skill names (`task:`), whether or not this machine's `tasks` defines it. */
+    task: skill.config.task ?? null,
     model: settings.model ?? null,
     effort: settings.effort ?? null,
     cwd: settings.cwd,

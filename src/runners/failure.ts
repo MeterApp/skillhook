@@ -17,14 +17,19 @@ export interface JobFailure {
   message?: string;
 }
 
-/** When a `fallback:` runner takes over: before the run (`not_ready`) or after a run failed that way before the agent produced anything. */
-export type FallbackTrigger = "not_ready" | "auth" | "usage_limit" | "rate_limit" | "crash";
-export const FALLBACK_TRIGGERS: FallbackTrigger[] = ["not_ready", "auth", "usage_limit", "rate_limit", "crash"];
+/**
+ * When a `fallback:` runner takes over: before the run (`not_ready`: not installed, not logged in, or every account
+ * limited; `near_limit`: every usable account has a usage window, 5-hour or weekly, at or above
+ * `account_policy.usage_avoid_percent`, and the other runner has one with usage left), or after a run failed that way
+ * before the agent produced anything.
+ */
+export type FallbackTrigger = "not_ready" | "near_limit" | "auth" | "usage_limit" | "rate_limit" | "crash";
+export const FALLBACK_TRIGGERS: FallbackTrigger[] = ["not_ready", "near_limit", "auth", "usage_limit", "rate_limit", "crash"];
 export const FallbackSchema = z
   .object({
     /** Runners in order of preference, or targets with their own model, effort and account; `shell` requires `shell.command`. */
     runners: z.array(z.union([z.enum(["claude", "codex", "shell"]), z.object({ runner: z.enum(["claude", "codex", "shell"]), model: z.string().optional(), effort: z.string().optional(), /** An account (`skillhook accounts`) of that runner; default: the runner's `defaults.accounts`. */ account: z.string().min(1).optional() }).strict()])).min(1),
-    /** When to fall back. Default `[not_ready]`: only before the run, when the runner is not installed or not logged in. The others re-run a failed job on the next runner and are safe only for idempotent skills. */
+    /** When to fall back. Default `[not_ready]`: only before the run, when the runner is not installed or not logged in. `near_limit` is before the run too: every usable account of the runner is close to a usage limit (5-hour or weekly) and the next runner has an account with usage left. The others re-run a failed job on the next runner and are safe only for idempotent skills. */
     on: z.array(z.enum(FALLBACK_TRIGGERS as [FallbackTrigger, ...FallbackTrigger[]])).optional(),
   })
   .strict();

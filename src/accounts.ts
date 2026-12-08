@@ -149,7 +149,24 @@ export function poolFor(skill: Pick<Skill, "config">, config: Config, runner: Ru
   // A shell command that starts `claude` or `codex` runs as the skill's own account; defaults are for the agent runners.
   if (runner !== "claude" && runner !== "codex") return own;
   if (own.length && (skill.config.runner === runner || runnerOfAccounts(config, own) === runner || !runnerOfAccounts(config, own))) return own;
+  const viaTask = taskTargets(skill, config).find((target) => target.runner === runner)?.account;
+  if (viaTask) return [viaTask];
   return refNames(config.defaults.accounts?.[runner]);
+}
+
+/** A runner a job can go to, with what it runs there: an entry of `fallback.runners` or of a task's `runners`. */
+export interface RunnerTarget {
+  runner: RunnerName;
+  model?: string;
+  effort?: string;
+  account?: string;
+}
+
+/** The runners of the skill's `task:` in order of preference (`tasks.<name>.runners`); empty without a task or when the machine does not define it. */
+export function taskTargets(skill: Pick<Skill, "config">, config: Config): RunnerTarget[] {
+  const name = skill.config.task;
+  const task = name && config.tasks && Object.hasOwn(config.tasks, name) ? config.tasks[name] : undefined;
+  return (task?.runners ?? []).map((entry) => (typeof entry === "string" ? { runner: entry } : { ...entry })).filter((target) => target.runner !== "shell" || Boolean(skill.config.shell?.command));
 }
 
 /** The runner the skill's own `account:` implies, when it does not set `runner:` (all accounts of a pool share one). */
@@ -316,6 +333,15 @@ export function peakUsage(state: AccountState | undefined, now = Date.now()): nu
   return windows.length ? Math.max(...windows.map((w) => windowUsed(w, state?.usage?.fetched_at, now))) : undefined;
 }
 
+/** The windows at or above `avoidPercent` as of `now`, for people: "5h 92%, weekly 99%" (empty when none is). */
+export function nearLimitWindows(state: AccountState | undefined, avoidPercent: number, now = Date.now()): string {
+  return (state?.usage?.windows ?? [])
+    .map((w) => ({ label: w.label, used: windowUsed(w, state?.usage?.fetched_at, now) }))
+    .filter((w) => w.used >= avoidPercent)
+    .map((w) => `${w.label} ${Math.round(w.used)}%`)
+    .join(", ");
+}
+
 /** When the pool last handed the account a job (`last_picked_at`, set when the job is given to it), else when a run of it ended. */
 function lastPicked(state: AccountState | undefined): number {
   const at = Date.parse(state?.last_picked_at ?? state?.last_used_at ?? "");
@@ -336,10 +362,11 @@ export interface PoolOrderOptions {
 /**
  * The order in which a pool's accounts are tried, in tiers: accounts with usage left first, then those with a window
  * at or above `avoidPercent` (about to hit a limit, so a long run would likely be cut off mid-session; the one with
- * the most left first), then limited ones (used only when nothing else is left, and then only once their limit may be
- * over). Within the first tier, `ordered` keeps the order listed; `balanced` takes the account running the fewest jobs,
- * then the least used (in bands of 25 points), then the one picked least recently: with no usage known that is a
- * round robin, and an account a person also uses by hand gets fewer jobs as its windows fill.
+ * the most left first, and with `balanced` the one running the fewest jobs before that, so the jobs that must start
+ * there do not all drain one window), then limited ones (used only when nothing else is left, and then only once
+ * their limit may be over). Within the first tier, `ordered` keeps the order listed; `balanced` takes the account
+ * running the fewest jobs, then the least used (in bands of 25 points), then the one picked least recently: with no
+ * usage known that is a round robin, and an account a person also uses by hand gets fewer jobs as its windows fill.
  */
 export function orderPool(names: string[], states: AccountStates, strategy: Config["account_policy"]["strategy"], options: PoolOrderOptions = {}): string[] {
   const now = options.now ?? Date.now();
@@ -351,6 +378,7 @@ export function orderPool(names: string[], states: AccountStates, strategy: Conf
   });
   indexed.sort((a, b) => {
     if (a.tier !== b.tier) return a.tier - b.tier;
+    if (a.tier === 1 && strategy === "balanced" && a.running !== b.running) return a.running - b.running;
     if (a.tier === 1 && a.used !== b.used) return a.used - b.used;
     if (strategy === "balanced" && a.tier === 0) {
       if (a.running !== b.running) return a.running - b.running;
@@ -424,6 +452,15 @@ export function usageFromRun(before: AccountState, rateLimits: RunRateLimits | u
     else windows.push(window);
   }
   return { usage: { ...(before.usage ?? {}), fetched_at: at, windows } };
+}
+
+/** Did the reading change in a way a pool pick could notice: a window appeared, moved by a whole point or got another reset time? */
+export function usageMoved(before: AccountUsage | undefined, after: AccountUsage | undefined): boolean {
+  if (!after) return false;
+  return after.windows.some((window) => {
+    const known = before?.windows.find((w) => w.id === window.id);
+    return !known || Math.round(known.used_percent) !== Math.round(window.used_percent) || known.resets_at !== window.resets_at;
+  });
 }
 
 /** What `jobs/.accounts.json` should say after a run of this account ended. */

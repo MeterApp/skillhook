@@ -106,6 +106,7 @@
                 "type": "string",
                 "enum": [
                   "not_ready",
+                  "near_limit",
                   "auth",
                   "usage_limit",
                   "rate_limit",
@@ -161,6 +162,80 @@
         }
       },
       "additionalProperties": false
+    },
+    "tasks": {
+      "default": {},
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "runners": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "claude",
+                    "codex",
+                    "shell"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "runner": {
+                      "type": "string",
+                      "enum": [
+                        "claude",
+                        "codex",
+                        "shell"
+                      ]
+                    },
+                    "model": {
+                      "type": "string"
+                    },
+                    "effort": {
+                      "type": "string"
+                    },
+                    "account": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "runner"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "on": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "not_ready",
+                "near_limit",
+                "auth",
+                "usage_limit",
+                "rate_limit",
+                "crash"
+              ]
+            }
+          }
+        },
+        "required": [
+          "runners"
+        ],
+        "additionalProperties": false
+      }
     },
     "accounts": {
       "default": {},

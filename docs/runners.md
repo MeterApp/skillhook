@@ -225,7 +225,7 @@ Every job that ends `failed` or `timed_out` carries `failure: {kind, code?, retr
 skillhook:
   fallback:
     runners: [{runner: codex, model: gpt-6.1-sol, effort: medium}] # in order of preference; shell only for a skill with shell.command
-    on: [not_ready]               # default; add auth, usage_limit, rate_limit, crash to re-run a failed job on the next runner
+    on: [not_ready]               # default; near_limit also acts before the run; auth, usage_limit, rate_limit, crash re-run a failed job on the next runner
   retry:
     attempts: 1                   # more runs on the same runner (1–3)
     on: [rate_limit, crash]       # default
@@ -233,6 +233,10 @@ skillhook:
 ```
 
 `fallback` names other runners for when this one cannot run. With the default `on: [not_ready]` it acts only before the run: the readiness check fails, the first ready runner of the list takes over, and the job records `runner` (the one that ran), `runner_requested` (the one asked for) and `runner_reason` (`fallback: claude not logged in`). `defaults.fallback` in `skillhook.json` applies to every skill that sets none.
+
+`near_limit` acts before the run as well. When the best account the runner has left for the job is close to a usage limit (a window, 5-hour or weekly, at or above `account_policy.usage_avoid_percent`), the first runner of the list that has an account with usage left takes the job (`runner_reason: "fallback: claude is near its usage limits (work: 5h 94%)"`). A runner without accounts has no known usage and counts as having some left; one that is near its limits too is passed over, and when none is better the job stays. Nothing is re-run, so it is safe for any skill.
+
+A machine can also say which runner each kind of work prefers (`tasks` in `skillhook.json`, `task:` in a skill): the rest of that list then acts as the skill's fallback, `near_limit` included. See [accounts.md](accounts.md#which-runner-for-which-work).
 
 Retries on the current runner happen first; once exhausted, fallbacks are considered in list order. Each runner is visited at most once per job (same-runner retries are still allowed). Object targets set their own `model` and `effort`; plain names retain the original settings. Claude synthetic API error messages do not count as agent work, but real assistant messages and tool activity prevent fallback.
 

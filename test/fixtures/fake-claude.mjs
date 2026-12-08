@@ -33,6 +33,8 @@ if (args[0] === "--version") {
 }
 // Account state under CLAUDE_CONFIG_DIR: `logged-out`, `expired` (a login that ran out), `account` (the email),
 // `usage.json` (what `get_usage` answers), `limited` (runs fail with a usage limit and a rejected rate_limit_event),
+// `windows.json` (`{"five_hour": 0.93, "seven_day": 0.4}`: what a run's rate_limit_event notices say, the first one as
+// soon as the run starts, as the real CLI warns while it works),
 // `token-refused` (as captured: `auth status` still says logged in, but the stored token can no longer be refreshed, so
 // the control protocol says `Login: Expired` and every run fails to authenticate).
 const tokenRefused = () => stateFile("token-refused") !== undefined;
@@ -165,6 +167,26 @@ if (recordFile) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith("SKILLHOOK_") || k.startsWith("FAKE_") || k.startsWith("ANTHROPIC_") || k === "CLAUDE_CONFIG_DIR" || k === "CLAUDE_CODE_OAUTH_TOKEN" || k === "PATH" || k === "HOME"));
   writeFileSync(recordFile, JSON.stringify({ args, prompt, env, cwd: process.cwd() }, null, 2));
 }
+// As Claude Code 2.1.330 prints it: every window in `unifiedWindows`; past a threshold the notice names the window and is a warning.
+const windowsFile = stateFile("windows.json");
+const windowFigures = { five_hour: 0.31, seven_day: 0.17, ...(windowsFile ? JSON.parse(windowsFile) : {}) };
+const resetsAt = Math.floor(Date.now() / 1000 / 60) * 60 + 3600;
+const rateLimitEvent = () => {
+  const status = (value) => (value >= 0.75 ? "allowed_warning" : "allowed");
+  const fullest = windowFigures.seven_day > windowFigures.five_hour ? "seven_day" : "five_hour";
+  return {
+    type: "rate_limit_event",
+    rate_limit_info: {
+      status: status(windowFigures[fullest]),
+      resetsAt: fullest === "five_hour" ? resetsAt : resetsAt + 86400 * 3,
+      rateLimitType: fullest,
+      ...(windowFigures[fullest] >= 0.75 ? { utilization: windowFigures[fullest] } : {}),
+      isUsingOverage: false,
+      unifiedWindows: { five_hour: { utilization: windowFigures.five_hour, resetsAt, status: status(windowFigures.five_hour) }, seven_day: { utilization: windowFigures.seven_day, resetsAt: resetsAt + 86400 * 3, status: status(windowFigures.seven_day) } },
+    },
+  };
+};
+if (windowsFile) out(rateLimitEvent());
 const sleepMs = Number(process.env.FAKE_CLAUDE_SLEEP_MS ?? 0);
 if (sleepMs > 0) await new Promise((r) => setTimeout(r, sleepMs));
 
@@ -234,9 +256,7 @@ if (failKind) {
 }
 if (process.env.FAKE_CLAUDE_WRITE_RESPONSE && process.env.SKILLHOOK_JOB_DIR) writeFileSync(`${process.env.SKILLHOOK_JOB_DIR}/response.json`, process.env.FAKE_CLAUDE_WRITE_RESPONSE);
 const summary = `FAKE OK model=${model ?? "default"} prompt_chars=${prompt.length} cwd=${process.cwd()}${process.env.FAKE_CLAUDE_ASK ? ` answer=${humanAnswer ? humanAnswer.text : "none"}` : ""}${args.includes("--resume") ? ` resumed=${args[args.indexOf("--resume") + 1]}` : ""}`;
-// As Claude Code 2.1.330 prints it: every window in `unifiedWindows`, no figures on the notice itself.
-const fiveResets = Math.floor(Date.now() / 1000) + 3600;
-out({ type: "rate_limit_event", rate_limit_info: { status: "allowed", resetsAt: fiveResets, rateLimitType: "five_hour", isUsingOverage: false, unifiedWindows: { five_hour: { utilization: 0.31, resetsAt: fiveResets, status: "allowed" }, seven_day: { utilization: 0.17, resetsAt: fiveResets + 86400 * 3, status: "allowed" } } } });
+out(rateLimitEvent());
 out({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: summary }] }, session_id: sessionId });
 const result = { type: "result", subtype: "success", is_error: false, result: summary, session_id: sessionId, total_cost_usd: 0.0123, num_turns: 1, duration_ms: 5, usage: { input_tokens: 10, output_tokens: 5 } };
 // With --json-schema the real CLI adds the validated answer as `structured_output`.

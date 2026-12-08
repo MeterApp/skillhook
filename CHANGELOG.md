@@ -4,6 +4,13 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.23.0 (2026-12-08)
+
+- **A pool sees an account's 5-hour window fill while a run is still going.** skillhook kept what a Claude Code run said about its usage windows only when the run ended. On a machine with four Claude accounts, one account took every job for 40 minutes while its running jobs were being told its 5-hour window stood at 92%, then 99%: four long runs were cut off at "You've hit your 5-hour limit", because the last finished run had read 86%. Each notice is now kept as the run prints it, so `usage_avoid_percent` and `balanced` work from the current figure, and `account.updated` (`reason: usage`) says so at once.
+- Among accounts that are all near a limit, `balanced` now takes the one running the fewest jobs before the one with the most left, so the jobs that must start there no longer all drain one window.
+- **`near_limit`, a new `fallback` trigger.** Before a run, when the best account a runner has left is close to a usage limit (5-hour or weekly, `account_policy.usage_avoid_percent`), the first fallback runner that has an account with usage left takes the job: `fallback: { runners: [codex], on: [not_ready, near_limit] }`. The job says why (`runner_reason: "fallback: claude is near its usage limits (work: 5h 94%)"`). Nothing is re-run, and a runner that is near its limits too is passed over.
+- **`task:` and `tasks`: which runner for which work** ([docs/accounts.md](docs/accounts.md#which-runner-for-which-work)). A skill or hook names its kind of work (`task: audit`), and the machine says which runner each kind prefers: `"tasks": { "coding": { "runners": ["claude", "codex"] }, "audit": { "runners": ["codex", "claude"] } }`. The first runner runs the job, with the entry's own `model`, `effort` and `account` when given; the next ones take over in order, when the runner cannot run and, by default, when it is near its usage limits. A skill's own `runner:` and `fallback:` win, and a machine that does not define a task ignores it.
+
 ## 0.22.0 (2026-12-05)
 
 - **`skillhook projects check [dir] [--strict]`** checks a repository's `skillhook.yaml` where it is written, without a server, a home or secrets, so it runs in CI, in a pre-commit hook and for an agent that just edited the file. It exits 1 on what the server would refuse to load, and with `--strict` on setups that load but fail later: a script a `run:` names that is not in the repository, a `cwd` or command that spells out one person's home directory, a webhook with `auth: none` that `allow_ips` does not limit to `localhost`. The plugin's authoring skill has the checklist to follow before committing the file. docs/projects.md shows the CI job.
