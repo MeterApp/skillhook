@@ -112,6 +112,13 @@ function describeAgentApi(input: PromptInput): string[] {
 
 function describeResume(input: PromptInput): string[] {
   if (!input.resume) return [];
+  if (isFollowUp(input.resume)) {
+    return [
+      input.resume.fresh
+        ? `- This run repeats job ${input.resume.originalJob} because a person followed up on it, but that session could not be resumed: read the <human_follow_up> block, check what the earlier run already did before repeating side effects, and continue from there.`
+        : `- This session is being resumed because a person followed up on the task (the <human_follow_up> block in the new message). Do what it asks, building on what this session already did; do not redo work that is already done.`,
+    ];
+  }
   return [
     input.resume.fresh
       ? `- This run repeats job ${input.resume.originalJob} because a person answered the question it asked, but that session could not be resumed: read the <human_answer> block, check what the earlier run already did before repeating side effects, and continue from there.`
@@ -137,8 +144,28 @@ export function buildGuardrails(input: PromptInput): string {
   ].join("\n");
 }
 
+/** A follow-up a person sent on their own initiative, not an answer to a question the run asked. */
+function isFollowUp(resume: NonNullable<PromptInput["resume"]>): boolean {
+  return resume.answer.follow_up === true && !resume.question;
+}
+
 /** What a resumed run receives instead of (or, without a session, after) the usual prompt. */
 function resumeSection(resume: NonNullable<PromptInput["resume"]>): string[] {
+  if (isFollowUp(resume)) {
+    return [
+      "",
+      "---",
+      "",
+      `# A person followed up (job ${resume.originalJob})`,
+      "",
+      "<human_follow_up>",
+      resume.answer.text,
+      ...(resume.answer.by ? [`(from ${resume.answer.by})`] : []),
+      "</human_follow_up>",
+      "",
+      "Carry out this follow-up as part of the same task. Report the outcome as before.",
+    ];
+  }
   const question = resume.question;
   return [
     "",

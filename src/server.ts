@@ -20,6 +20,7 @@ import { FAILURE_KINDS, type FailureKind } from "./runners/failure.js";
 import { describeCondition, evaluateConditions } from "./filters.js";
 import { newJobId } from "./ids.js";
 import { AnswerError, answerJob, closeJob, type AnswerJobResult } from "./answer.js";
+import { createPromptJob, followUpJob, PromptError, type FollowUpResult } from "./follow-up.js";
 import { isTerminal, isWaitingForHuman, JOB_ARTIFACTS, JOB_STATUSES, type JobArtifact, type JobRecord, type JobStatus, type JobStore } from "./jobs.js";
 import type { Logger } from "./logger.js";
 import { createAdhocJob, createManualJob } from "./manual.js";
@@ -1020,6 +1021,27 @@ export function createServer(deps: ServerDeps): Server {
       }
       throw new HttpError(404, "not_found", "not found");
     }
+    if (segments[0] === "prompt" && segments.length === 1 && method === "POST") {
+      requireAdmin(headers, req, viaProxy, ip);
+      const rawBody = await readBody(req, config.max_body_bytes);
+      const body = rawBody.length ? (parseBody(headers["content-type"], rawBody).payload as Record<string, unknown>) : {};
+      if (!isPlainObject(body)) throw new HttpError(400, "bad_request", "expected a JSON object body");
+      const text = (name: string) => (typeof body[name] === "string" ? (body[name] as string) : undefined);
+      const runner = text("runner");
+      if (runner !== undefined && !RunnerNameSchema.safeParse(runner).success) throw new HttpError(400, "bad_request", `unknown runner "${runner}"`);
+      let created: ReturnType<typeof createPromptJob>;
+      try {
+        created = createPromptJob({ config, store, registry, home: deps.paths.home }, { project: text("project") ?? "", prompt: text("prompt") ?? "", title: text("title"), by: text("by"), runner: runner as RunnerName | undefined, model: text("model"), effort: text("effort"), trigger: "api" });
+      } catch (error) {
+        if (error instanceof PromptError) throw new HttpError(error.status, error.code, error.message);
+        if (error instanceof SkillError) throw new HttpError(400, "bad_request", error.message);
+        throw error;
+      }
+      queue.enqueue(created.job);
+      logger.info("prompt", { project: created.project.name, job: created.job.id, by: text("by") });
+      const wait = Math.min(Number(body.wait ?? 0) || parseWait(url, headers, config.max_wait_seconds), config.max_wait_seconds);
+      return respondWithJob(res, created.job, wait, { project: created.project.name, thread_id: created.job.id });
+    }
     if (segments[0] === "jobs") {
       requireAdmin(headers, req, viaProxy, ip);
       if (segments.length === 1 && method === "GET") {
@@ -1071,6 +1093,23 @@ export function createServer(deps: ServerDeps): Server {
         const wait = Math.min(Number(body.wait ?? 0) || parseWait(url, headers, config.max_wait_seconds), config.max_wait_seconds);
         const resumeJob = result.resumeJob && wait > 0 ? ((await queue.waitFor(result.resumeJob.id, wait * 1000)) ?? result.resumeJob) : result.resumeJob;
         return send(res, 200, { ok: true, job_id: id, delivered: result.delivered, answer: result.answer, resume_job_id: resumeJob?.id ?? null, ...(resumeJob ? { resume_job: publicJob(resumeJob) } : {}), job: publicJob(result.job) });
+      }
+      if (segments.length === 3 && segments[2] === "follow-up" && method === "POST") {
+        const rawBody = await readBody(req, config.max_body_bytes);
+        const body = rawBody.length ? (parseBody(headers["content-type"], rawBody).payload as Record<string, unknown>) : {};
+        if (!isPlainObject(body)) throw new HttpError(400, "bad_request", "expected a JSON object body");
+        const message = typeof body.message === "string" ? body.message : typeof body.text === "string" ? body.text : "";
+        let result: FollowUpResult;
+        try {
+          result = followUpJob({ config, store, registry }, { jobId: id, text: message, by: typeof body.by === "string" ? body.by : undefined }, { queue, events: deps.events });
+        } catch (error) {
+          if (error instanceof PromptError || error instanceof AnswerError) throw new HttpError(error.status, error.code, error.message);
+          throw error;
+        }
+        logger.info("job followed up", { job: result.job.id, delivered: result.delivered, resume_job: result.resumeJob?.id, by: result.answer.by });
+        const wait = Math.min(Number(body.wait ?? 0) || parseWait(url, headers, config.max_wait_seconds), config.max_wait_seconds);
+        const resumeJob = result.resumeJob && wait > 0 ? ((await queue.waitFor(result.resumeJob.id, wait * 1000)) ?? result.resumeJob) : result.resumeJob;
+        return send(res, 200, { ok: true, job_id: result.job.id, thread_id: result.thread_id, delivered: result.delivered, answer: result.answer, resume_job_id: resumeJob?.id ?? null, ...(resumeJob ? { resume_job: publicJob(resumeJob) } : {}), job: publicJob(result.job) });
       }
       if (segments.length === 3 && segments[2] === "close" && method === "POST") {
         const rawBody = await readBody(req, config.max_body_bytes);

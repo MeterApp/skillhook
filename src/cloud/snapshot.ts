@@ -12,10 +12,13 @@ import { skillSummary, type ServerState } from "../server.js";
 import { collectStats, parseSince } from "../stats.js";
 import type { ManagedSkills } from "./managed.js";
 import { scrubSecrets, scrubValues } from "./redact.js";
+import { projectName } from "../follow-up.js";
 import { RUNNER_NAMES, type Snapshot } from "./protocol.js";
 
 export interface SnapshotDeps {
   config: Config;
+  /** The skillhook home, so a checkout under `<home>/repos` is named `owner/repo` (`projects[].name`). */
+  home?: string;
   secrets: () => Secrets;
   /** The `.env` values, for scrubbing. */
   fileSecrets: () => Secrets;
@@ -46,7 +49,7 @@ export function buildSnapshot(deps: SnapshotDeps): Snapshot {
     ...(state ? { server: { started_at: state.started_at, version: state.version, host: state.host, port: state.port, ...(state.public_url ? { public_url: state.public_url } : {}) } } : {}),
     skills: loaded.skills.map((skill) => skillSummary(skill, deps.config, secrets) as Snapshot["skills"][number]),
     skill_errors: loaded.errors.map((e) => ({ name: e.name, error: e.error })),
-    projects: loaded.projects.map((p) => ({ dir: p.dir, file: p.file, hooks: p.hooks.map((h) => h.name), ...(p.error ? { error: p.error } : {}), ...(p.errors.length ? { errors: p.errors.map((e) => ({ name: e.name, error: e.error })) } : {}) })),
+    projects: loaded.projects.map((p) => ({ dir: p.dir, name: projectName(p.dir, deps.home), file: p.file, hooks: p.hooks.map((h) => h.name), ...(p.error ? { error: p.error } : {}), ...(p.errors.length ? { errors: p.errors.map((e) => ({ name: e.name, error: e.error })) } : {}) })),
     schedules: (deps.schedules?.() ?? []) as unknown as Snapshot["schedules"],
     config: deps.config as unknown as Record<string, unknown>,
     ...(health ? { health: { ok: health.ok, summary: health.summary, generated_at: health.generated_at, deep: health.deep, groups: health.groups } } : {}),

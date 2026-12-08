@@ -9,6 +9,7 @@ import { serveCommand, SERVE_USAGE } from "./serve.js";
 import { skillsCommand, SKILLS_USAGE } from "./skills.js";
 import { secretCommand, SECRET_USAGE } from "./secret.js";
 import { envCommand, ENV_USAGE } from "./env.js";
+import { promptCommand, PROMPT_USAGE } from "./prompt.js";
 import { runCommand, RUN_USAGE } from "./run.js";
 import { sendCommand, SEND_USAGE } from "./send.js";
 import { healthCommand, HEALTH_USAGE } from "./health.js";
@@ -71,7 +72,9 @@ Running
   send <skill> [--payload …] [--wait S] [--url BASE|--public|--local] [--header "K: v"]...   POST a signed test webhook
   schedules list | next <name> [--count N] | run <name> [--wait S] | pause <name> [--until 2h] | resume <name>   Skills with a schedule: next and last runs; fire, pause or resume one
   jobs list [--skill S] [--account A] [--status ST] [--outcome O] [--failure K] [--trigger T] [--waiting] [--since ISO] [--after ID] [--limit N] | show <id> [--result|--prompt|--stdout|--stderr] | logs <id> [-f]
+  prompt <project> "<prompt>" [--runner R] [--model M] [--wait S]   Send instructions to an agent in a linked repository (no skill needed)
   jobs answer <id> ["<answer>"] [--option X]... [--by NAME] [--no-resume] [--wait S]   Answer a job that asked (live) or ended needs_human (resumes the session)
+  jobs follow-up <id> "<message>" [--by NAME] [--wait S]   More work for a task: live, queued until its job ends, or a resumed session
   jobs cancel <id> | replay <id> [--skip-filters] [--wait S] | resume <id> [--exec] | path <id> | prune [--keep N]
   deliveries list [--skill S] [--outcome O] [--since ISO] [--after ID] [--limit N] | show <id> [--body]   Every webhook received, whatever became of it
   deliveries replay <id> [--force] [--skip-filters] [--runner R] [--model M] [--wait S]   Run a recorded delivery again (no signature check)
@@ -118,6 +121,7 @@ export const COMMANDS: Record<string, Command> = {
   secrets: { run: secretCommand, usage: SECRET_USAGE },
   env: { run: envCommand, usage: ENV_USAGE },
   run: { run: runCommand, usage: RUN_USAGE },
+  prompt: { run: promptCommand, usage: PROMPT_USAGE },
   send: { run: sendCommand, usage: SEND_USAGE },
   jobs: { run: jobsCommand, usage: JOBS_USAGE },
   job: { run: jobCommand, usage: jobUsage },

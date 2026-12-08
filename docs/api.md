@@ -44,6 +44,8 @@ Related: [security.md](security.md) (authentication), [skills.md](skills.md) (fi
 | `GET` | `/jobs/<id>/progress` | admin | What the agent reported: current state, pending question, answer, timeline. |
 | `POST` | `/jobs/<id>/answer` | admin | A person's answer: delivered live to a waiting job, or a new job continues the session. |
 | `POST` | `/jobs/<id>/close` | admin | Stops a finished job from waiting for a person without answering it. |
+| `POST` | `/jobs/<id>/follow-up` | admin | More work for a task: live to a job asking a question, queued until a running job ends, or a new job continuing a finished one's session. |
+| `POST` | `/prompt` | admin | Instructions for an agent in a linked project, without a skill: an ad-hoc job in its directory. |
 | `GET` | `/jobs/<id>/artifacts/<name>` | admin | One artifact file as it is on disk (`?tail=<bytes>` for its end). |
 | `GET` | `/jobs/<id>/events` | admin | Server-sent events for one job: `status` snapshots, `stdout`/`stderr` as they are written, `end`. |
 | `GET` | `/events` | admin | Server-sent events for the whole server: `delivery.received`, `job.*`, `schedule.*`, `skill.changed`, `server.*` (`?types=` to filter). |
@@ -391,6 +393,46 @@ Stops a finished job from waiting for a person without answering it: nothing is 
 | `by` | string | Who closed it. |
 
 Response: `{ok, job_id, closed: {at, by?, reason?}, job}`; the job records `closed` and leaves `GET /jobs?waiting=1`, `stats.waiting_for_human` and Skillhook Cloud's inbox (`job.updated` with `fields: ["closed"]`). `409 not_waiting` when it is not waiting (already answered, resumed or closed), `409 running` when it is still queued or running (answer it, or cancel it), `404 unknown_job`.
+
+## `POST /prompt`
+
+Sends instructions to an agent working in a linked project ([projects.md](projects.md#prompting-a-project)). Body:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `project` | string | A linked project's name (`owner/repo` for a checkout under `<home>/repos`, else the directory's name), a trailing part of its path, or its directory (required). Only linked projects qualify. |
+| `prompt` | string | The instructions (required, up to 20,000 characters). Placeholders such as `{{job_dir}}` work as in a `prompt:` hook. |
+| `title` | string | The job's title until the agent names it (default: the prompt's first line). |
+| `by` | string | Who sent it, for the record and the agent. |
+| `runner`, `model`, `effort` | string | Override the machine's defaults. |
+| `wait` | number | Seconds to wait for the job (also `?wait=`); clamped to `max_wait_seconds`. |
+
+The job is ad hoc (`skill: "prompt"`, `adhoc: true`, `trigger: "api"`, `source.method: "PROMPT"`), runs in the project's checkout as it is, and records `project`. Response as for `POST /skills/<skill>/run`, plus `project` and `thread_id` (the job's own id: the first job of a task is its thread). `404 unknown_project` (the message lists the linked projects), `409 ambiguous_project` when the name fits several, `400 invalid` for an empty prompt.
+
+```bash
+curl -sS -X POST -H "Authorization: Bearer $SKILLHOOK_ADMIN_TOKEN" -H "content-type: application/json" \
+  -d '{"project":"MeterApp/web","prompt":"Find why the login test is flaky and open a PR with the fix.","by":"ada"}' \
+  http://127.0.0.1:8787/prompt
+```
+
+## `POST /jobs/<id>/follow-up`
+
+A person's follow-up on a task: more work, a correction, a question about what the agent did. `<id>` is any job of the task; the follow-up reaches its latest job (following `resolved_by`). Body:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `message` | string | The follow-up (required, up to 20,000 characters). |
+| `by` | string | Who sent it. |
+| `wait` | number | Seconds to wait for the job that continues the session. |
+
+Response: `{ok, job_id, thread_id, delivered, answer, resume_job_id, resume_job?, job}`, `job_id` being the job the follow-up reached and `delivered` one of:
+
+- `live`: the job is running and waiting on a question; the follow-up is the answer.
+- `queued`: the job is queued or running; the follow-up waits on it (`follow_ups`, `job.updated` with `fields: ["follow_ups"]`) and, once the job ends, one new job continues its session with every follow-up it got, in order. A cancelled job keeps them unsent.
+- `resumed`: the job had finished; `resume_job` (`trigger: "resume"`, `resume_of`, the same `thread_id`) continues its session now with a `<human_follow_up>` block. A job that ended waiting for a person is answered by the follow-up, as `POST /jobs/<id>/answer` would.
+
+`404 unknown_job`, `400 invalid` without `message`, `409 running` when another process (`skillhook run`) runs the job.
+
 ## `GET /jobs/<id>/artifacts/<name>`
 
 `<name>` is one of `stdout`, `stderr`, `prompt`, `result`, `payload`, `event`, `response`. The body is the file as written, with no JSON envelope: `application/json` for `event` and for a `payload` that was parsed as JSON, `text/plain` otherwise. `x-artifact-bytes` carries the file's full size. `?tail=<bytes>` returns only the last `<bytes>` bytes and adds `x-artifact-truncated: true`. A name outside the list, or a file the job has not written yet, is `404 unknown_artifact`.

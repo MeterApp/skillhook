@@ -5,6 +5,7 @@
 import { cpSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { AnswerError, answerJob, closeJob } from "../answer.js";
+import { createPromptJob, followUpJob, PromptError } from "../follow-up.js";
 import { ConfigError, updateConfig, type Config, type ConfigRef } from "../config.js";
 import type { DeliveryLog } from "../delivery-log.js";
 import { isSkillhookCredential, type Secrets } from "../env.js";
@@ -146,6 +147,32 @@ export function createControlHandlers(deps: ControlDeps): Partial<Record<Command
         const closed = closeJob(ops, { jobId: args.id, reason: args.reason, by: args.by ?? requester(command) }, { queue: deps.queue, events: deps.events });
         return { result: { job_id: args.id, closed: closed.closed } };
       } catch (error) {
+        if (error instanceof AnswerError) throw new CommandError(error.status === 404 ? "not_found" : "conflict", error.message);
+        throw error;
+      }
+    },
+
+    "job.prompt": (args: Args<{ project: string; prompt: string; title?: string; by?: string } & Overrides>, command) => {
+      try {
+        const by = args.by ?? requester(command);
+        const { job, project } = createPromptJob({ config: deps.config, store: deps.store, registry: deps.registry, home: deps.paths.home }, { project: args.project, prompt: args.prompt, title: args.title, by, ...overridesOf(args) });
+        deps.queue.enqueue(job);
+        deps.logger.info("prompt from the cloud", { project: project.name, job: job.id, by });
+        return { result: { accepted: true, job_id: job.id, thread_id: job.id, project: project.name, runner: job.runner } };
+      } catch (error) {
+        if (error instanceof PromptError) throw new CommandError(error.status === 404 ? "not_found" : error.status === 409 ? "conflict" : "invalid_args", error.message);
+        if (error instanceof SkillError) throw new CommandError("invalid_args", error.message);
+        throw error;
+      }
+    },
+
+    "job.followup": (args: Args<{ id: string; message: string; by?: string }>, command) => {
+      try {
+        const followed = followUpJob(ops, { jobId: args.id, text: args.message, by: args.by ?? requester(command) }, { queue: deps.queue, events: deps.events });
+        deps.logger.info("follow-up from the cloud", { job: followed.job.id, delivered: followed.delivered, resume_job: followed.resumeJob?.id });
+        return { result: { job_id: followed.job.id, thread_id: followed.thread_id, delivered: followed.delivered, resume_job_id: followed.resumeJob?.id ?? null } };
+      } catch (error) {
+        if (error instanceof PromptError) throw new CommandError("invalid_args", error.message);
         if (error instanceof AnswerError) throw new CommandError(error.status === 404 ? "not_found" : "conflict", error.message);
         throw error;
       }

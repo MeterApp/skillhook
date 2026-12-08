@@ -127,6 +127,8 @@ export const COMMAND_TYPES = [
   "job.replay",
   "job.answer",
   "job.close",
+  "job.prompt",
+  "job.followup",
   "job.progress.get",
   "stats.get",
   "config.get",
@@ -183,6 +185,8 @@ export const COMMAND_CLASS: Record<CommandType, CommandClass> = {
   "job.replay": "control",
   "job.answer": "control",
   "job.close": "control",
+  "job.prompt": "control",
+  "job.followup": "control",
   "job.progress.get": "read",
   "stats.get": "read",
   "config.get": "read",
@@ -250,6 +254,10 @@ export const COMMAND_ARGS = {
   "job.replay": z.object({ id, skip_filters: z.boolean().optional(), ...runOverrides }).strict(),
   "job.answer": z.object({ id, answer: z.string().min(1).max(20_000), option: z.string().max(200).optional(), by: z.string().max(200).optional(), resume: z.enum(["auto", "never"]).optional() }).strict(),
   "job.close": z.object({ id, reason: z.string().max(2000).optional(), by: z.string().max(200).optional() }).strict(),
+  /** A prompt to a linked project, by its name (`snapshot.projects[].name`): an ad-hoc job in its directory. Since 0.24.0. */
+  "job.prompt": z.object({ project: z.string().min(1).max(4096), prompt: z.string().min(1).max(20_000), title: z.string().max(200).optional(), by: z.string().max(200).optional(), ...runOverrides }).strict(),
+  /** A follow-up on any job of a task: it reaches the task's latest job, live, queued until it ends, or as a resumed session. Since 0.24.0. */
+  "job.followup": z.object({ id, message: z.string().min(1).max(20_000), by: z.string().max(200).optional() }).strict(),
   "job.progress.get": z.object({ id }).strict(),
   "stats.get": z.object({ since: z.string().max(40).optional(), until: z.string().max(40).optional(), skill: name.optional() }).strict(),
   "config.get": z.object({}).strict(),
@@ -436,7 +444,7 @@ export const SnapshotSchema = z
     server: z.object({ started_at: iso, version: z.string(), host: z.string(), port: z.number().int(), public_url: z.string().optional() }).loose().optional(),
     skills: z.array(SkillSummarySchema).max(1000),
     skill_errors: z.array(z.object({ name: z.string(), error: z.string() }).loose()).max(1000),
-    projects: z.array(z.object({ dir: z.string(), file: z.string().optional(), hooks: z.array(z.string()) }).loose()).max(200),
+    projects: z.array(z.object({ dir: z.string(), name: z.string().optional(), file: z.string().optional(), hooks: z.array(z.string()) }).loose()).max(200),
     schedules: z.array(z.object({ skill: name }).loose()).max(1000),
     /** The effective config with secrets never present (they live in `.env`), redacted of nothing else. */
     config: z.record(z.string(), z.unknown()),

@@ -2,6 +2,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { AnswerError, answerJob, closeJob, type AnswerJobResult } from "../answer.js";
 import { adminRequest, findRunningServer, openAdminEventStream } from "../client.js";
+import { followUpJob, PromptError, type FollowUpResult } from "../follow-up.js";
 import { isTerminal, isWaitingForHuman, JOB_STATUSES, type JobArtifact, type JobRecord, type JobStatus } from "../jobs.js";
 import { createOps, runJobLocally } from "../ops.js";
 import { TRIGGERS, type Trigger } from "../payload.js";
@@ -20,6 +21,7 @@ export const JOBS_USAGE = `Usage:
   skillhook jobs show <id> [--result] [--response] [--prompt] [--stdout] [--stderr]
   skillhook jobs logs <id> [--follow|-f] [--stderr]
   skillhook jobs answer <id> ["<answer>"] [--option X]... [--by NAME] [--no-resume] [--wait S]   answer the question a job asked, or a job that ended needs_human (a new job then continues its session); --option once per pick of a multiple-choice question, the picks are the answer when no text is given
+  skillhook jobs follow-up <id> "<message>" [--by NAME] [--wait S]   send more work, a correction or a question to a task (any of its jobs): live to a job asking a question, queued until a running job ends, or a new job continuing a finished one's session
   skillhook jobs close <id> [--reason TEXT] [--by NAME]   stop a finished job waiting for a person without answering it (the question went stale, the finding cleared by itself); no agent resumes
   skillhook jobs cancel <id>
   skillhook jobs replay <id> [--skip-filters] [--runner R] [--model M] [--effort E] [--wait S]   run the same request again as a new job
@@ -131,6 +133,39 @@ export async function jobsCommand(ctx: Ctx): Promise<number> {
         return finished.status === "succeeded" ? 0 : 1;
       }
       ctx.print(describeAnswer(result.delivered, job.id), { ok: true, job_id: job.id, delivered: result.delivered, answer: result.answer, resume_job_id: null, job: publicJob(result.job), via: "local" });
+      return 0;
+    }
+    case "follow-up":
+    case "followup": {
+      const job = store.get(requireId(id));
+      if (!job) throw new CommandError(`Unknown job ${id}`);
+      const message = ctx.args[2];
+      if (!message?.trim()) throw new UsageError("Missing the follow-up message", JOBS_USAGE);
+      const by = str(ctx.flags, "by") ?? ctx.io.env.USER;
+      const wait = num(ctx.flags, "wait");
+      const running = await findRunningServer(ctx.paths);
+      if (running) {
+        const response = await adminRequest<Record<string, unknown>>(running.baseUrl, ctx.secrets(), `/jobs/${job.id}/follow-up`, { method: "POST", body: { message, by, wait: wait ?? 0 } });
+        if (response.status >= 400) throw new CommandError(`Could not follow up on ${job.id}: ${String(response.body.error)}: ${String(response.body.message)}`);
+        ctx.print(describeFollowUp(String(response.body.delivered), String(response.body.job_id), response.body.resume_job as JobRecord | undefined), { ...response.body, via: "server", base_url: running.baseUrl });
+        return 0;
+      }
+      const ops = createOps(ctx.paths, { env: ctx.io.env, config: ctx.config() });
+      let result: FollowUpResult;
+      try {
+        result = followUpJob(ops, { jobId: job.id, text: message, by });
+      } catch (error) {
+        if (error instanceof AnswerError || error instanceof PromptError) throw new CommandError(error.message);
+        throw error;
+      }
+      if (result.resumeJob && result.skill) {
+        if (!ctx.json) ctx.warn(`▶ job ${result.resumeJob.id}: continuing ${result.job.id} — ${store.pathsFor(result.resumeJob.id).dir}`);
+        const finished = await runJobLocally(ops, result.resumeJob, { waitMs: wait ? wait * 1000 : undefined, timeoutSeconds: resolveRunSettings(result.skill, ops.config).timeoutSeconds });
+        const human = [describeFollowUp("resumed", result.job.id, finished), ...(finished.response ? [`outcome: ${finished.response.outcome}: ${finished.response.summary}`] : []), ...(finished.result ? ["", finished.result] : [])].join("\n");
+        ctx.print(human, { ok: finished.status === "succeeded", job_id: result.job.id, thread_id: result.thread_id, delivered: "resumed", resume_job_id: finished.id, resume_job: publicJob(finished), job: publicJob(result.job), via: "local" });
+        return finished.status === "succeeded" ? 0 : 1;
+      }
+      ctx.print(describeFollowUp(result.delivered, result.job.id), { ok: true, job_id: result.job.id, thread_id: result.thread_id, delivered: result.delivered, resume_job_id: null, job: publicJob(result.job), via: "local" });
       return 0;
     }
     case "close": {
@@ -253,6 +288,13 @@ export async function jobsCommand(ctx: Ctx): Promise<number> {
 function requireId(id: string | undefined): string {
   if (!id) throw new UsageError("Missing job id", JOBS_USAGE);
   return id;
+}
+
+function describeFollowUp(delivered: string, jobId: string, resumeJob?: JobRecord): string {
+  if (delivered === "live") return `Delivered to job ${jobId}, which was asking a question; the agent continues.`;
+  if (delivered === "queued") return `Queued on job ${jobId}: its session continues with this once it ends.`;
+  if (!resumeJob) return `A new job continues ${jobId}.`;
+  return `Job ${resumeJob.id} continues ${jobId}${resumeJob.resume ? ` in session ${resumeJob.resume.session_id}` : resumeJob.runner_reason ? ` (${resumeJob.runner_reason})` : ""}: ${resumeJob.status}${resumeJob.outcome ? ` (${resumeJob.outcome})` : ""}${resumeJob.error ? ` (${resumeJob.error})` : ""}`;
 }
 
 function describeAnswer(delivered: string, jobId: string, resumeJob?: JobRecord): string {

@@ -260,6 +260,29 @@ Precedence and reloads:
 
 Several machines can link the same repository; each has its own URL, secrets and job history, and all serve the same hooks. A hook that must run on only one machine can be disabled elsewhere with a machine-local skill of the same name in `~/.skillhook/skills` (`enabled: false`), which shadows it.
 
+## Prompting a project
+
+A linked repository can also be given work directly, without a hook: a prompt is an instruction for an agent working
+in its directory, and a follow-up continues the same task later.
+
+```bash
+skillhook prompt web "Find why the login test is flaky and open a pull request with the fix."
+skillhook jobs follow-up 20261208T101500Z-a1b2c3 "Also add a regression test."
+```
+
+- The project is named by its directory's name, `owner/repo` for a checkout `skillhook link <remote>` made under
+  `<home>/repos`, a trailing part of its path, or the directory itself. Only linked projects qualify:
+  `skillhook projects` lists them, and Skillhook Cloud sees their names in the machine's snapshot.
+- The prompt becomes an ad-hoc job (`skill: prompt`, `project: <name>`) run with the machine's default runner
+  (`--runner`, `--model`, `--effort` to choose) in the checkout as it is: unlike a hook, it does not fetch `main`
+  first, so the agent sees what is there. Placeholders such as `{{job_dir}}` work as in a `prompt:` hook.
+- The job's id is the task's thread. `jobs follow-up` takes any job of the task and reaches its latest job: the answer
+  when that job is asking a question, queued until it ends when it is running (all the follow-ups it got continue its
+  session together), or a new job (`trigger: resume`, the same `thread_id`) that reopens the finished session now.
+- The same works through the server (`POST /prompt`, `POST /jobs/<id>/follow-up`), the MCP tools `prompt_project`
+  and `follow_up_job`, and Skillhook Cloud (`job.prompt`, `job.followup`), which is how an always-on agent can hand
+  out work across repositories and keep track of it.
+
 ## Secrets
 
 `skillhook.yaml` names secrets (`secret_env`) and never contains them. Values live in `~/.skillhook/.env` on each machine: `skillhook secret generate <hook>` for a bearer token, `skillhook secret set NAME` for a provider's signing secret or an API key listed in `env:`. `skillhook doctor` reports a hook whose secret is missing (its webhook answers `503 skill_not_configured` until it is set).

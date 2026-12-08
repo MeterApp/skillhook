@@ -8,6 +8,7 @@ import { ConfigRef } from "../config.js";
 import { DeliveryLog } from "../delivery-log.js";
 import { ADMIN_TOKEN_ENV, readEnvFile } from "../env.js";
 import { Events } from "../events.js";
+import { drainFollowUps } from "../follow-up.js";
 import { HealthCache } from "../health.js";
 import { CliManager } from "../cli-manager.js";
 import { createCliHandlers } from "../cloud/cli-commands.js";
@@ -85,6 +86,11 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
   const managed = new ManagedSkills({ paths: ctx.paths, config, secrets, logger, events, registry, env: ctx.io.env });
   const queue = new JobQueue({ store, config, registry, secrets, fileSecrets: () => readEnvFile(ctx.paths.envFile), logger, events, readiness, managed });
   const scheduler = new Scheduler({ registry, store, queue, config, logger, events });
+  // Follow-ups sent while a job was queued or running continue its session once it ends (src/follow-up.ts).
+  events.on("job.finished", ({ data: { job } }) => {
+    const resumed = drainFollowUps({ config, store, registry }, job, { queue, events });
+    if (resumed) logger.info("follow-ups continue the job", { job: job.id, resume_job: resumed.id });
+  });
   // The catalogue's CLIs (docs/clis.md): installs and sign-ins the cloud starts run here, in the background.
   const clis = new CliManager({ envFile: ctx.paths.envFile, jobsDir: ctx.paths.jobsDir, baseEnv: () => baseRunEnv({ secrets: secrets(), fileSecrets: readEnvFile(ctx.paths.envFile), processEnv: ctx.io.env }) });
   const accounts = new AccountWatch({ config, paths: ctx.paths, events, logger, readiness, registry, store, secrets, baseEnv: () => baseRunEnv({ secrets: secrets(), fileSecrets: readEnvFile(ctx.paths.envFile), processEnv: ctx.io.env }) });
