@@ -417,7 +417,7 @@ export class CloudLink {
   }
 
   private snapshot() {
-    return buildSnapshot({ config: this.deps.config, secrets: this.deps.secrets, fileSecrets: this.deps.fileSecrets, registry: this.deps.registry, store: this.deps.store, deliveryLog: this.deps.deliveryLog, schedules: this.deps.schedules, health: this.deps.health, readiness: this.deps.readiness, serverState: this.deps.serverState, managed: this.deps.managed });
+    return buildSnapshot({ config: this.deps.config, secrets: this.deps.secrets, fileSecrets: this.deps.fileSecrets, registry: this.deps.registry, store: this.deps.store, deliveryLog: this.deps.deliveryLog, schedules: this.deps.schedules, health: this.deps.health, readiness: this.deps.readiness, serverState: this.deps.serverState, managed: this.deps.managed, home: this.deps.paths.home });
   }
 
   /** Progress lines of one job are coalesced: a change of state always travels, the same state at most every 5 s. */

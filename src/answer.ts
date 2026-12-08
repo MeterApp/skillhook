@@ -50,7 +50,7 @@ export interface AnswerJobResult {
   skill?: Skill;
 }
 
-type AnswerOps = { config: Config; store: JobStore; registry: SkillRegistry };
+export type AnswerOps = { config: Config; store: JobStore; registry: SkillRegistry };
 
 /**
  * A new job that continues `original` with a person's answer: the same skill, runner, model and working directory,
@@ -79,7 +79,8 @@ export function createResumeJob(ops: { config: Config; store: JobStore }, input:
     body: { kind: event.body_kind, contentType: event.content_type },
     jobId: id,
     adhoc: original.adhoc,
-    resume: { of: original.id, session, question, answer, runnerReason, title: original.title ?? response?.title },
+    resume: { of: original.id, session, question, answer, runnerReason, title: original.title ?? response?.title, threadId: original.thread_id ?? original.id },
+    project: original.project,
   });
   if (original.adhoc) {
     // The ad-hoc SKILL.md travels with its job: the resume job needs its own copy for the queue to load.
@@ -91,7 +92,7 @@ export function createResumeJob(ops: { config: Config; store: JobStore }, input:
   return session && original.account ? ops.store.update(job.id, { account_requested: original.account }) : job;
 }
 
-function skillFor(ops: AnswerOps, job: JobRecord): Skill {
+export function skillFor(ops: AnswerOps, job: JobRecord): Skill {
   const skill = job.adhoc ? loadAdhocSkill(ops.store.pathsFor(job.id).skillDir, job.id, job.skill) : ops.registry.get(job.skill);
   if (!skill) throw new AnswerError("unknown_skill", `skill "${job.skill}" of job ${job.id} no longer exists`, 409);
   return skill;

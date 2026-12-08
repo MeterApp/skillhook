@@ -85,6 +85,12 @@ export interface JobRecord {
   resume?: { session_id: string; runner: RunnerName };
   /** Set on the original job when its answer started a resume job. */
   resolved_by?: string;
+  /** The first job of the conversation this one continues (`trigger: resume`): every answer and follow-up of a task shares it. Absent on the first job, whose own id is the thread. */
+  thread_id?: string;
+  /** For a prompt sent to a linked project (`job.prompt`): the project's name, as `projects` lists it. */
+  project?: string;
+  /** Follow-ups a person sent while the job was queued or running: once it finishes, one resume job continues its session with all of them (src/follow-up.ts). */
+  follow_ups?: JobAnswer[];
   /** Set when a person closed the job without answering it (the question went stale, the finding cleared by itself): it no longer waits for anyone. */
   closed?: JobClosure;
   /** Why the runner or the way of running differs from what was asked (a resume without a session, a fallback). */
@@ -147,6 +153,8 @@ export interface CreateJobInput {
   run_overrides?: RunOverrides;
   resume_of?: string;
   resume?: { session_id: string; runner: RunnerName };
+  thread_id?: string;
+  project?: string;
   question?: JobQuestion;
   answer?: JobAnswer;
   runner_reason?: string;
@@ -272,6 +280,8 @@ export class JobStore {
       run_overrides: input.run_overrides,
       resume_of: input.resume_of,
       resume: input.resume,
+      thread_id: input.thread_id,
+      project: input.project,
       question: input.question,
       answer: input.answer,
       runner_reason: input.runner_reason,

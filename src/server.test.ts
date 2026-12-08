@@ -792,6 +792,29 @@ describe("HTTP surface", () => {
     expect((await fetch(`${base}/jobs/20200101T000000Z-zzzzzz/answer`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ answer: "x" }) })).status).toBe(404);
   });
 
+  it("prompts a linked project and continues the task with a follow-up, in one thread", async () => {
+    const auth = { authorization: `Bearer ${ADMIN}`, "content-type": "application/json" };
+    expect((await fetch(`${base}/prompt`, { method: "POST", headers: { "x-forwarded-for": "203.0.113.1", "content-type": "application/json" }, body: JSON.stringify({ project: "repo", prompt: "x" }) })).status).toBe(401);
+    expect((await fetch(`${base}/prompt`, { method: "POST", headers: auth, body: JSON.stringify({ project: "nope", prompt: "x" }) })).status).toBe(404);
+    expect((await fetch(`${base}/prompt`, { method: "POST", headers: auth, body: JSON.stringify({ project: "repo", prompt: " " }) })).status).toBe(400);
+    const first = await json(await fetch(`${base}/prompt`, { method: "POST", headers: auth, body: JSON.stringify({ project: "repo", prompt: "List the hooks.", by: "ada", wait: 20 }) }));
+    expect(first).toMatchObject({ status: "succeeded", project: "repo" });
+    const id = String(first.job_id);
+    expect(first.thread_id).toBe(id);
+    expect(store.get(id)).toMatchObject({ skill: "prompt", trigger: "api", project: "repo", cwd: projectDir, source: { method: "PROMPT" } });
+    expect(readFileSync(store.pathsFor(id).prompt, "utf8")).toContain("List the hooks.");
+    expect((await fetch(`${base}/jobs/${id}/follow-up`, { method: "POST", headers: auth, body: "{}" })).status).toBe(400);
+    const reply = await json(await fetch(`${base}/jobs/${id}/follow-up`, { method: "POST", headers: auth, body: JSON.stringify({ message: "Now count them.", by: "ada", wait: 20 }) }));
+    expect(reply).toMatchObject({ ok: true, job_id: id, thread_id: id, delivered: "resumed", resume_job: { status: "succeeded", thread_id: id, resume_of: id } });
+    const resumeId = String(reply.resume_job_id);
+    expect(store.get(resumeId)!.command!.join(" ")).toContain(`--resume ${store.get(id)!.session_id}`);
+    expect(readFileSync(store.pathsFor(resumeId).prompt, "utf8")).toContain("<human_follow_up>\nNow count them.\n(from ada)\n</human_follow_up>");
+    // Following up on the first job again reaches the latest one.
+    const again = await json(await fetch(`${base}/jobs/${id}/follow-up`, { method: "POST", headers: auth, body: JSON.stringify({ message: "Thanks." }) }));
+    expect(again).toMatchObject({ job_id: resumeId, thread_id: id, delivered: "resumed" });
+    await waitForJob(String(again.resume_job_id));
+  });
+
   it("answers GET /env/check with names only, to the admin token or the narrow env-check token", async () => {
     const proxied = { "x-forwarded-for": "203.0.113.1" };
     const narrow = { ...proxied, authorization: `Bearer ${ENV_CHECK}` };

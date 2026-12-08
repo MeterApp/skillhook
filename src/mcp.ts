@@ -18,6 +18,7 @@ import { TRIGGERS, type Trigger } from "./payload.js";
 import { JOB_OUTCOMES, type JobOutcome } from "./response.js";
 import { addExampleSkill, AnswerError, answerJob, closeJob, createOps, createSkill, generateSecretFor, initProject, linkProject, listProjects, planReplay, postToServer, publicJob, resolveBaseUrl, resolveSecretName, runAdhocLocally, runJobLocally, runSkillLocally, sendSignedWebhook, setSecret, triggerViaServer, unlinkProject, webhookUrl, type LinkResult, type Ops } from "./ops.js";
 import { readProgress } from "./progress.js";
+import { createPromptJob, followUpJob, projectName, PromptError } from "./follow-up.js";
 import { resolveRunSettings } from "./run.js";
 import type { Paths } from "./paths.js";
 import { listSchedules, scheduleStatus } from "./scheduler.js";
@@ -40,7 +41,7 @@ A repository can declare its own hooks in a version-controlled skillhook.yaml (w
 A \`schedule:\` key (cron expression, optional timezone/catch_up/overlap) on any skill or hook makes the running server fire it on time without a webhook; \`webhook: false\` makes it schedule-only. list_schedules shows the next and last runs.
 Jobs are directories under <home>/jobs/<id> with payload.json, prompt.md, stdout.log, result.md and, when the agent reported one, response.json. A job's \`status\` says how the process ended; its \`outcome\` (completed, partial, needs_human, nothing_to_do, failed, unknown) says whether the task was done, as reported by the agent through response.json or a structured answer (\`response: { mode: structured }\` in the skill).
 Every webhook the server received, including rejected, filtered and duplicate ones, is in the delivery log: list_deliveries and get_delivery show what arrived and why it did not run; replay_delivery (or replay_job) runs it again through the skill as it is now.
-While it runs, an agent reports progress and can ask a person a question through the job API (the job_* tools of \`skillhook mcp --job\`, or \`skillhook job …\`); such jobs show \`progress\`, \`question\` and \`answer\`. list_jobs with waiting: true lists what waits for a person (an open question, or a finished job with outcome needs_human); answer_job delivers the answer to the waiting agent, or starts a new job (trigger \`resume\`) that continues the agent's session with it.
+While it runs, an agent reports progress and can ask a person a question through the job API (the job_* tools of \`skillhook mcp --job\`, or \`skillhook job …\`); such jobs show \`progress\`, \`question\` and \`answer\`. list_jobs with waiting: true lists what waits for a person (an open question, or a finished job with outcome needs_human); answer_job delivers the answer to the waiting agent, or starts a new job (trigger \`resume\`) that continues the agent's session with it. prompt_project gives an agent work in a linked repository without writing a skill (list_projects names them), and follow_up_job continues any task later in the same session (thread_id ties its jobs together).
 get_health, get_runners and get_stats answer whether the CLIs, their MCP servers and the skills are healthy and how the jobs went; get_config / update_config / restart_server change the running server. cloud_status tells whether the machine is paired with Skillhook Cloud and whether an organisation API key is kept here; pairing itself is only done by the person in a terminal (\`skillhook cloud connect --code …\`), never by an agent. cloud_report_issue sends a problem report to the Skillhook team from a paired machine, when the person asks for one.
 These tools are this machine's own skillhook. The whole organisation (every machine's jobs, deliveries, alerts, health and stats, answering agents, running skills, hosted URLs: what the Skillhook Cloud dashboard shows and does) is the separate skillhook-cloud MCP server (\`skillhook mcp --cloud\`, part of the skillhook plugin), once signed in: its skillhook_cloud_setup tool signs in with the browser (the person approves a code there), as \`skillhook cloud login\` does in a terminal.`;
 
@@ -379,6 +380,65 @@ export function buildMcpServer(paths: Paths, env: NodeJS.ProcessEnv = process.en
   );
 
   server.registerTool(
+    "prompt_project",
+    {
+      title: "Prompt a project",
+      description: "Sends instructions to an agent working in a linked repository (list_projects gives the names), without writing a skill: the prompt becomes an ad-hoc job run with the machine's default runner (or `runner`) in the project's directory, the checkout as it is. The result has the job id, which is also the task's thread id: follow_up_job continues the same session later, get_job and list_jobs show how it goes. Placeholders such as {{job_dir}} work as in a skillhook.yaml `prompt:` hook.",
+      inputSchema: z.object({ project: z.string().min(1).describe("A linked project's name (list_projects), a trailing part of its path, or its directory"), prompt: z.string().min(1).max(20_000), title: z.string().max(200).optional(), runner: z.enum(RUNNER_NAMES).optional(), model: z.string().optional(), effort: z.string().optional(), by: z.string().optional(), wait_seconds: z.number().int().min(0).max(1800).optional().describe("how long to wait for the job (default 0: return once it is queued)") }),
+    },
+    wrap(async ({ project, prompt, title, runner, model, effort, by, wait_seconds }) => {
+      const o = ops();
+      const wait = wait_seconds ?? 0;
+      const viaServer = await postToServer(o, "/prompt", { project, prompt, title, runner, model, effort, by, wait });
+      if (viaServer) {
+        const body = viaServer.body as Record<string, unknown>;
+        if (viaServer.status >= 400) throw new Error(`${String(body.error)}: ${String(body.message)}`);
+        return ok({ via: "server", base_url: viaServer.baseUrl, ...body }, `Job ${String(body.job_id)} in ${String(body.project)}: ${String(body.status ?? "queued")}`);
+      }
+      let created: ReturnType<typeof createPromptJob>;
+      try {
+        created = createPromptJob({ ...o, home: o.paths.home }, { project, prompt, title, runner, model, effort, by, trigger: "mcp" });
+      } catch (error) {
+        if (error instanceof PromptError) throw new Error(error.message);
+        throw error;
+      }
+      const finished = await runJobLocally(o, created.job, { waitMs: wait ? wait * 1000 : undefined, timeoutSeconds: resolveRunSettings(created.skill, o.config).timeoutSeconds });
+      return ok({ via: "local", ok: finished.status === "succeeded", job_id: finished.id, thread_id: finished.id, project: created.project.name, job: publicJob(finished) }, `Job ${finished.id} in ${created.project.name}: ${finished.status}${finished.outcome ? ` (${finished.outcome})` : ""}`);
+    }),
+  );
+
+  server.registerTool(
+    "follow_up_job",
+    {
+      title: "Follow up on a job",
+      description: "Sends a follow-up to a task: any job id of it works, the message reaches its latest job. Running and waiting on a question: it is the answer (`delivered: live`). Queued or running otherwise: it waits on the job and its session continues with it once the job ends (`queued`). Finished: a new job (trigger resume, same thread_id) continues the agent's session with it now (`resumed`). Use it to give a prompted or webhook-started agent more work, a correction or a question about what it did.",
+      inputSchema: z.object({ id: z.string(), message: z.string().min(1).max(20_000), by: z.string().optional(), wait_seconds: z.number().int().min(0).max(1800).optional().describe("how long to wait for the continuing job (default 0)") }),
+    },
+    wrap(async ({ id, message, by, wait_seconds }) => {
+      const o = ops();
+      const wait = wait_seconds ?? 0;
+      const viaServer = await postToServer(o, `/jobs/${id}/follow-up`, { message, by, wait });
+      if (viaServer) {
+        const body = viaServer.body as Record<string, unknown>;
+        if (viaServer.status >= 400) throw new Error(`${String(body.error)}: ${String(body.message)}`);
+        return ok({ via: "server", base_url: viaServer.baseUrl, ...body }, body.delivered === "resumed" ? `Job ${String(body.resume_job_id)} continues ${String(body.job_id)}` : body.delivered === "live" ? `Delivered to the running job ${String(body.job_id)}` : `Queued on job ${String(body.job_id)} until it ends`);
+      }
+      let result: ReturnType<typeof followUpJob>;
+      try {
+        result = followUpJob(o, { jobId: id, text: message, by });
+      } catch (error) {
+        if (error instanceof AnswerError || error instanceof PromptError) throw new Error(error.message);
+        throw error;
+      }
+      if (result.resumeJob && result.skill) {
+        const finished = await runJobLocally(o, result.resumeJob, { waitMs: wait ? wait * 1000 : undefined, timeoutSeconds: resolveRunSettings(result.skill, o.config).timeoutSeconds });
+        return ok({ via: "local", ok: finished.status === "succeeded", job_id: result.job.id, thread_id: result.thread_id, delivered: "resumed", resume_job_id: finished.id, resume_job: publicJob(finished) }, `Job ${finished.id} continues ${result.job.id}: ${finished.status}`);
+      }
+      return ok({ via: "local", ok: true, job_id: result.job.id, thread_id: result.thread_id, delivered: result.delivered, resume_job_id: null }, `Followed up on job ${result.job.id}`);
+    }),
+  );
+
+  server.registerTool(
     "close_job",
     { title: "Close a waiting job", description: "Stops a finished job from waiting for a person without answering it: nothing is delivered and no agent resumes. Use it when the question went stale or the finding cleared by itself (list_jobs with waiting: true finds them); the job records `closed: {at, by, reason}` and leaves the waiting list. A job still running is answered with answer_job or stopped with cancel_job instead.", inputSchema: z.object({ id: z.string(), reason: z.string().max(2000).optional().describe("why it no longer needs a person"), by: z.string().optional() }) },
     wrap(async ({ id, reason, by }) => {
@@ -697,12 +757,12 @@ export function buildMcpServer(paths: Paths, env: NodeJS.ProcessEnv = process.en
 
   server.registerTool(
     "list_projects",
-    { title: "List linked projects", description: "Repositories whose skillhook.yaml is served by this machine: directory, file, and each hook with its runner, kind (run/skill/prompt), auth, cwd and webhook URL. This is the version-controlled answer to 'which skill runs from which webhook'.", inputSchema: z.object({}) },
+    { title: "List linked projects", description: "Repositories whose skillhook.yaml is served by this machine: directory, file, and each hook with its runner, kind (run/skill/prompt), auth, cwd and webhook URL. This is the version-controlled answer to 'which skill runs from which webhook'. `name` is what prompt_project takes.", inputSchema: z.object({}) },
     wrap(async () => {
       const o = ops();
       const { baseUrl } = await resolveBaseUrl(o);
       const secrets = o.secrets();
-      return ok({ projects: listProjects(o).map((p) => ({ dir: p.dir, file: p.file, error: p.error ?? null, hooks: p.hooks.map((h) => ({ ...skillSummary(h, o.config, secrets), url: webhookUrl(baseUrl, h.name) })), errors: p.errors })) });
+      return ok({ projects: listProjects(o).map((p) => ({ name: projectName(p.dir, o.paths.home), dir: p.dir, file: p.file, error: p.error ?? null, hooks: p.hooks.map((h) => ({ ...skillSummary(h, o.config, secrets), url: webhookUrl(baseUrl, h.name) })), errors: p.errors })) });
     }),
   );
 

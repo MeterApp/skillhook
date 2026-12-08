@@ -34,7 +34,11 @@ export interface ManualRunInput {
   /** The SKILL.md came with the request and lives in the job directory. */
   adhoc?: true;
   /** For `trigger: resume`: the job a person answered, the session to continue (when it has one), what was asked and answered, why it cannot be resumed when it cannot, and the title the job had. */
-  resume?: { of: string; session?: { session_id: string; runner: RunnerName }; question?: JobQuestion; answer: JobAnswer; runnerReason?: string; title?: string };
+  resume?: { of: string; session?: { session_id: string; runner: RunnerName }; question?: JobQuestion; answer: JobAnswer; runnerReason?: string; title?: string; threadId?: string };
+  /** The job's title before the agent names it (a prompt's first line). */
+  title?: string;
+  /** For a prompt sent to a linked project: its name. */
+  project?: string;
 }
 
 export function buildManualEvent(input: ManualRunInput, id = newJobId()): WebhookEvent {
@@ -68,7 +72,7 @@ export function createManualJob(ops: { config: Config; store: JobStore }, input:
   return store.create({
     id,
     skill: input.skill.name,
-    title: input.resume?.title,
+    title: input.resume?.title ?? input.title,
     trigger: input.trigger,
     runner: settings.runner,
     model: settings.model,
@@ -84,6 +88,8 @@ export function createManualJob(ops: { config: Config; store: JobStore }, input:
     ...(input.skill.source.type === "project" ? { project_dir: input.skill.source.dir, run_overrides: input.overrides ?? {} } : {}),
     resume_of: input.resume?.of,
     resume: input.resume?.session,
+    thread_id: input.resume?.threadId,
+    project: input.project,
     question: input.resume?.question,
     answer: input.resume?.answer,
     runner_reason: input.resume?.runnerReason,
@@ -99,6 +105,11 @@ export interface AdhocRunInput {
   payload: unknown;
   headers?: Record<string, string>;
   overrides?: ManualRunInput["overrides"];
+  /** Default `test` (`source.method` `TEST`); a prompt from the cloud runs as `api` (`PROMPT`). */
+  trigger?: Trigger;
+  sourceMethod?: string;
+  title?: string;
+  project?: string;
 }
 
 /**
@@ -118,7 +129,7 @@ export function createAdhocJob(ops: { config: Config; store: JobStore }, input: 
   const dir = path.join(ops.store.pathsFor(id).skillDir, name);
   const skill = parseSkillDocument(input.skillMd, dir); // throws SkillError; the name matches the directory by construction
   skill.source = { type: "adhoc", job: id };
-  const job = createManualJob(ops, { skill, payload: input.payload, headers: input.headers, trigger: "test", overrides: input.overrides, sourceMethod: "TEST", jobId: id, adhoc: true });
+  const job = createManualJob(ops, { skill, payload: input.payload, headers: input.headers, trigger: input.trigger ?? "test", overrides: input.overrides, sourceMethod: input.sourceMethod ?? "TEST", jobId: id, adhoc: true, title: input.title, project: input.project });
   mkdirSync(dir, { recursive: true });
   writeFileSync(skill.file, input.skillMd, { mode: 0o600 });
   skill.mtimeMs = statSync(skill.file).mtimeMs;

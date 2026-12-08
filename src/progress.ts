@@ -50,6 +50,8 @@ export interface JobAnswer {
   options?: string[];
   by?: string;
   at: string;
+  /** A follow-up a person sent on their own initiative (`job.followup`), not an answer to a question. */
+  follow_up?: true;
 }
 
 export type ProgressEntry = { at: string } & (

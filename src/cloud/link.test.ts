@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, type IncomingHttpHeaders, type Server } from "node:http";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -72,6 +72,8 @@ interface SetupOptions {
   health?: HealthCache;
   /** The catalogue's CLIs (`clis.get`, `cli.*`), as `serve` adds them to the handlers. */
   clis?: CliManager;
+  /** Linked project directories, relative to the home (each gets a minimal skillhook.yaml). */
+  projects?: string[];
 }
 
 async function setup(options: SetupOptions = {}) {
@@ -85,7 +87,13 @@ async function setup(options: SetupOptions = {}) {
   const events = new Events(silentLogger);
   const store = new JobStore(paths.jobsDir, { maxJobs: 100, dedupeWindowSeconds: 60 });
   const deliveryLog = new DeliveryLog(paths.jobsDir, () => config.deliveries);
-  const registry = new SkillRegistry(paths.skillsDir, { cloudSkillsDir: paths.cloudSkillsDir, managedEnabled: () => config.cloud.managed_skills });
+  const projects = (options.projects ?? []).map((rel) => {
+    const dir = path.join(paths.home, rel);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "skillhook.yaml"), "hooks:\n  noop:\n    run: echo ok\n");
+    return dir;
+  });
+  const registry = new SkillRegistry(paths.skillsDir, { cloudSkillsDir: paths.cloudSkillsDir, managedEnabled: () => config.cloud.managed_skills, projects: () => projects });
   registry.onChange((change) => events.emit("skill.changed", change));
   const secrets = () => loadSecrets(paths, {});
   const fileSecrets = () => readEnvFile(paths.envFile);
@@ -495,6 +503,26 @@ describe("CloudLink", () => {
     const resumed = await runCommands(fake, [cmd("resume", "schedule.resume", { name: "ticker" })]);
     expect(resumed.resume).toMatchObject({ ok: true, result: { schedule: { skill: "ticker", paused: null } } });
     expect(readScheduleStates(paths.jobsDir).ticker?.paused).toBeUndefined();
+  });
+
+  it("prompts a linked project and follows up on the task from the cloud, in one thread", async () => {
+    const { fake, link, store, paths } = await setup({ control: true, cloud: { mode: "control" }, projects: ["repos/MeterApp/web"] });
+    link.start();
+    await waitUntil(() => link.status().state === "connected");
+    await fake.waitFor(() => fake.requests.some((r) => r.snapshot?.projects.some((p) => (p as { name?: string }).name === "MeterApp/web")));
+    const first = await runCommands(fake, [cmd("prompt", "job.prompt", { project: "web", prompt: "Fix the flaky test." }), cmd("prompt-missing", "job.prompt", { project: "nope", prompt: "x" }), cmd("prompt-path", "job.prompt", { project: "/etc", prompt: "x" })]);
+    expect(first.prompt).toMatchObject({ ok: true, result: { accepted: true, project: "MeterApp/web" } });
+    expect(first["prompt-missing"]).toMatchObject({ ok: false, error: { code: "not_found" } });
+    expect(first["prompt-path"]).toMatchObject({ ok: false, error: { code: "not_found" } });
+    const jobId = (first.prompt as { result: { job_id: string } }).result.job_id;
+    expect(store.get(jobId)).toMatchObject({ skill: "prompt", trigger: "api", project: "MeterApp/web", cwd: path.join(paths.home, "repos/MeterApp/web") });
+    await waitUntil(() => store.get(jobId)?.status === "succeeded", 15_000);
+    const followed = await runCommands(fake, [cmd("follow", "job.followup", { id: jobId, message: "Also add a test." }), cmd("follow-missing", "job.followup", { id: "20260101T000000Z-nopenp", message: "x" })]);
+    expect(followed.follow).toMatchObject({ ok: true, result: { job_id: jobId, thread_id: jobId, delivered: "resumed" } });
+    expect(followed["follow-missing"]).toMatchObject({ ok: false, error: { code: "not_found" } });
+    const resumeId = (followed.follow as { result: { resume_job_id: string } }).result.resume_job_id;
+    expect(store.get(resumeId)).toMatchObject({ trigger: "resume", resume_of: jobId, thread_id: jobId, answer: { text: "Also add a test.", by: "ada", follow_up: true } });
+    await fake.waitFor(() => fake.requests.some((r) => r.events.some((e) => e.type === "job.queued" && (e.data as { job: { id: string; thread_id?: string } }).job.thread_id === jobId)));
   });
 
   it("closes a job waiting for a person from the cloud without resuming it, and uploads the closure", async () => {
