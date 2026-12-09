@@ -304,6 +304,7 @@ export const CLI_CATALOG: readonly CliSpec[] = [
       identity: (out) => str(field(json(out), "user", "email")),
     },
     browser: { start: ["login", "--json"], finish: ["login", "--poll", "--timeout", "900"], url: /https:\/\/auth\.superwall\.com\/device[^\s"']*/, code: /user_code=([A-Z0-9-]+)/ },
+    token: [{ env: "SUPERWALL_API_KEY", label: "Organization API key" }],
     logout: ["logout"],
   },
   {

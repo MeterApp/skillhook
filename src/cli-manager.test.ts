@@ -34,6 +34,10 @@ describe("the CLI catalogue", () => {
     }
   });
 
+  it("takes a Superwall organization API key as a token sign-in", () => {
+    expect(getCliSpec("superwall")!.token).toEqual([{ env: "SUPERWALL_API_KEY", label: "Organization API key" }]);
+  });
+
   it("reads the link and code each browser sign-in prints (captured from the real CLIs)", () => {
     const prompt = (id: string, out: string) => parseBrowserPrompt(getCliSpec(id)!.browser!, out);
     expect(prompt("gh", "! One-time code (7D95-960C) copied to clipboard\nOpen this URL to continue in your web browser: https://github.com/login/device\n")).toEqual({ url: "https://github.com/login/device", code: "7D95-960C" });
