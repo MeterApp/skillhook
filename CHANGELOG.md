@@ -4,6 +4,8 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- **Superwall token sign-in.** The Superwall CLI catalogue entry now takes an organization API key (`SUPERWALL_API_KEY`), so `skillhook clis login superwall --token` and Skillhook Cloud's CLIs tab can keep one in `.env` for runs, headless, instead of only the browser device flow.
+
 ## 0.24.0 (2026-12-08)
 
 - **Prompt a repository and follow up on the task**, so a person or an always-on agent can hand out work across the machine's repositories and keep talking to each agent. `skillhook prompt <project> "<prompt>"` runs the instructions as an ad-hoc job in a linked project's directory (the project by name: `owner/repo` for a checkout under `<home>/repos`, else the directory's name; only linked projects qualify), with no skill to write. `skillhook jobs follow-up <id> "<message>"` takes any job of a task and reaches its latest one: the answer when it is asking a question, kept and sent once it ends when it is running (`follow_ups`; several follow-ups continue the session together), or a new job that reopens the finished session now, whatever its outcome, with a `<human_follow_up>` block. Before, a finished job could only be continued when it was waiting for a person. Every job of a task carries `thread_id` (the first job's id), and a prompted job its `project`. The same through `POST /prompt`, `POST /jobs/<id>/follow-up`, the MCP tools `prompt_project` and `follow_up_job`, and Skillhook Cloud's new control commands `job.prompt` and `job.followup`; the snapshot names each linked project (`projects[].name`). See docs/projects.md, "Prompting a project".

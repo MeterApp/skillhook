@@ -22,7 +22,7 @@ directory of the user who runs skillhook, which every run shares, and a token ke
 | `firebase` | Firebase CLI | `npm i -g firebase-tools` | — | — (`firebase login` on the machine) |
 | `eas` | EAS CLI (Expo) | `npm i -g eas-cli` | — | `EXPO_TOKEN` |
 | `rc` | RevenueCat CLI | `brew install revenuecat/tap/rc` | — (answers only on the machine's `localhost`) | `RC_API_KEY` |
-| `superwall` | Superwall CLI | `npm i -g superwall` | Device code (`login`, then `login --poll`) | — |
+| `superwall` | Superwall CLI | `npm i -g superwall` | Device code (`login`, then `login --poll`) | `SUPERWALL_API_KEY` |
 | `intercom` | Intercom CLI | `npm i -g @intercom/cli` | — | `INTERCOM_TOKEN` |
 | `wabi` | Wabi (WhatsApp) | `npm i -g @meterapp/wabi` | Device code | — |
 | `twilio` | Twilio CLI | `brew install twilio/brew/twilio` | — | `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY`, `TWILIO_API_SECRET` |
