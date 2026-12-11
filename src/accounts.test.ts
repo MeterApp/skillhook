@@ -515,6 +515,24 @@ describe("accounts: the queue picks, fails over and remembers", () => {
     await queue.shutdown();
   });
 
+  it("re-exports the account's own credential for a nested claude only when the skill asks (claude.nested_login)", () => {
+    const { paths, config, store, registry } = setup({ ci: { runner: "claude", kind: "token" } });
+    writeEnv(paths, { SKILLHOOK_ACCOUNT_CI_TOKEN: `sk-ant-oat01-${"n".repeat(60)}`, SKILLHOOK_NESTED_CLAUDE_CODE_OAUTH_TOKEN: "stale-from-env" });
+    writeSkill(paths, "nested", `description: Nested.\nskillhook:\n  account: ci\n  claude:\n    nested_login: true\n  auth:\n    type: none`);
+    writeSkill(paths, "plain", `description: Plain.\nskillhook:\n  account: ci\n  auth:\n    type: none`);
+    const envOf = (name: string) => {
+      const job = createManualJob({ config, store }, { skill: registry.get(name)!, payload: {}, trigger: "cli" });
+      const secrets = { SKILLHOOK_ACCOUNT_CI_TOKEN: `sk-ant-oat01-${"n".repeat(60)}`, SKILLHOOK_NESTED_CLAUDE_CODE_OAUTH_TOKEN: "stale-from-env" };
+      return prepareRun({ skill: registry.get(name)!, config, secrets, fileSecrets: secrets, store, job: { ...job, account: "ci" }, event: store.readEvent(job.id), writePrompt: false, processEnv: ENV }).invocation.env;
+    };
+    const nested = envOf("nested");
+    expect(nested.SKILLHOOK_NESTED_CLAUDE_CODE_OAUTH_TOKEN).toBe(nested.CLAUDE_CODE_OAUTH_TOKEN);
+    expect(nested.SKILLHOOK_NESTED_CLAUDE_CONFIG_DIR).toBe(path.join(paths.home, "accounts", "ci"));
+    expect(nested.SKILLHOOK_NESTED_ANTHROPIC_API_KEY).toBeUndefined();
+    const plain = envOf("plain");
+    expect(Object.keys(plain).filter((key) => key.startsWith("SKILLHOOK_NESTED_"))).toEqual([]);
+  });
+
   it("validates account references in skills", () => {
     const paths = tempHome("skillhook-accounts-");
     writeSkill(paths, "named", "description: Named.\nskillhook:\n  account: [work, home]");

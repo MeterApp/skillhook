@@ -60,6 +60,12 @@ For such a skill:
 
 Skills without `config_dir` keep using `CLAUDE_CONFIG_DIR` from `.env` or the server environment, as before.
 
+### Nested claude
+
+A skill whose agent runs a tool that starts `claude` itself (`claude -p`, the Agent SDK) sets `claude.nested_login: true`. Without it, the nested run has no login. Claude Code removes `CLAUDE_CODE_OAUTH_TOKEN` and the API keys from the environment of the commands it runs, and a login shell's profile may point `CLAUDE_CONFIG_DIR` at another directory. A token account, which keeps no login in its directory, therefore leaves the nested `claude` logged out.
+
+With it, the run also carries `SKILLHOOK_NESTED_CLAUDE_CODE_OAUTH_TOKEN`, `SKILLHOOK_NESTED_ANTHROPIC_API_KEY`, `SKILLHOOK_NESTED_ANTHROPIC_AUTH_TOKEN` and `SKILLHOOK_NESTED_CLAUDE_CONFIG_DIR`: a copy of each of those variables the run itself authenticates with, after the account was applied. The tool copies them back to the unprefixed names for the `claude` it starts. Nothing else gets them, and uploads scrub them like any other token. A run of the agent could already read its parent's environment, so the option exposes no new credential to it.
+
 ## Claude runner
 
 Command built for every job (`runners.claude.command` defaults to `claude`; set an absolute path or `["node", "/path/to/cli.js"]` when needed):
