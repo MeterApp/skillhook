@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { assertJobDisk } from "./disk.js";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "./config.js";
 import { loadSecrets } from "./env.js";
@@ -14,6 +15,23 @@ import { FAKE_CLAUDE, HUNG_CLAUDE, tempHome, writeConfigFile } from "./test-supp
 const SHELL_SKILL = '---\nname: adhoc-shell\ndescription: Ad-hoc shell skill.\nskillhook:\n  runner: shell\n  shell:\n    command: ["sh", "-c", "echo adhoc-ran; cat"]\n---\nBody\n';
 
 describe("JobQueue with ad-hoc jobs", () => {
+  it("fails visibly before spawning a shell when disk admission rejects the job", async () => {
+    const paths = tempHome("skillhook-disk-queue-");
+    const config = loadConfig(paths);
+    const store = new JobStore(paths.jobsDir, { maxJobs: 100, dedupeWindowSeconds: 60 });
+    const queue = new JobQueue({ store, config, registry: new SkillRegistry(paths.skillsDir), secrets: () => ({}), logger: silentLogger,
+      diskCheck: (jobs, cwd, runner) => assertJobDisk(jobs, cwd, runner, () => ({ bavail: 0, bsize: 1 }), () => "workspaces=80 GiB"),
+    });
+    const { job } = createAdhocJob({ config, store }, { skillMd: SHELL_SKILL, payload: {} });
+    queue.enqueue(job);
+    const done = await queue.waitFor(job.id, 5000);
+    expect(done).toMatchObject({ status: "failed", error: expect.stringContaining("Disk preflight") });
+    expect(done?.error).toContain("workspaces=80 GiB");
+    expect(done?.command).toBeUndefined();
+    expect(done?.pid).toBeUndefined();
+    expect(done?.result ?? "").not.toContain("adhoc-ran");
+    await queue.shutdown();
+  });
   it("runs a SKILL.md kept in the job directory, also after a restart, without touching the registry", async () => {
     const paths = tempHome("skillhook-queue-");
     writeConfigFile(paths, { concurrency: 1 });

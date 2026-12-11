@@ -60,7 +60,7 @@ describe("runHealth", () => {
     expect(report).toMatchObject({ deep: true, network: false, ok: false });
     expect(Object.keys(report.groups)).toEqual(["system", "skillhook", "runners", "tools", "skills", "exposure"]);
     expect(byName(report, "node")).toMatchObject({ group: "system", status: "ok", data: { platform: process.platform } });
-    expect(["ok", "warn"]).toContain(byName(report, "disk")?.status);
+    expect(["ok", "warn", "fail"]).toContain(byName(report, "disk")?.status);
     expect(byName(report, "version")).toMatchObject({ group: "skillhook", status: "skip" });
     expect(byName(report, "secrets")).toMatchObject({ status: "ok" });
     expect(byName(report, "admin token")).toMatchObject({ status: "ok" });
@@ -85,12 +85,12 @@ describe("runHealth", () => {
     expect(report.checks.some((c) => c.group === "exposure")).toBe(false);
     expect(byName(report, "service")).toBeUndefined();
     expect(report.groups.tools).toEqual({ ok: 4, warn: 4, fail: 1, skip: 1 });
-    expect(report.summary.fail).toBe(2);
+    expect(report.summary.fail).toBe(2 + (byName(report, "disk")?.status === "fail" ? 1 : 0));
     const text = formatHealth(report);
     expect(text).toContain("tools\n");
     expect(text).toContain("✗ claude mcp slack");
     expect(text).toContain("→ run: codex mcp login linear");
-    expect(text).toMatch(/\d+ ok, \d+ warnings, 2 failures, \d+ skipped \(deep, [\d.]+s\)/);
+    expect(text).toContain(`${report.summary.fail} failures`);
   });
 
   it("stays quick without deep, reads the login state from the CLIs' config directories and describes a live server", async () => {

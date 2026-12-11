@@ -1,5 +1,6 @@
 import { resumeAccount } from "./session-account.js";
 import { spawn, type ChildProcess } from "node:child_process";
+import { assertJobDisk } from "./disk.js";
 import { EventEmitter } from "node:events";
 import { createWriteStream, existsSync, realpathSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -40,6 +41,8 @@ export interface QueueDeps {
   progressPollMs?: number;
   /** Is the runner installed and logged in? Checked before a job spawns; a `fallback:` runner takes over or the job fails fast. */
   readiness?: ReadinessCache;
+  /** Injected measurements for disk admission regressions. */
+  diskCheck?: typeof assertJobDisk;
   /** What runs taught about each account (`jobs/.accounts.json`); default: next to the job store's directories. */
   accountStates?: AccountStateStore;
   /** Cloud-managed skills: asked right before a job of one runs whether the cloud still holds the installed definition (`freshen`). */
@@ -770,6 +773,7 @@ export class JobQueue extends EventEmitter {
 
     let prepared: ReturnType<typeof prepareRun>;
     try {
+      await (this.deps.diskCheck ?? assertJobDisk)(store.jobsDir, running.workspace?.cwd ?? job.cwd ?? process.cwd(), job.runner);
       if (running.project) assertProjectCommit(running.project.dir, running.project.commit);
       prepared = prepareRun({ skill, config, secrets: this.deps.secrets(), fileSecrets: this.deps.fileSecrets?.(), store, job, event: store.readEvent(job.id), cwd: running.workspace?.cwd ?? job.cwd, processEnv: this.deps.processEnv });
     } catch (error) {

@@ -302,7 +302,7 @@ skillhook config set defaults.model sonnet
 | Check | ok | warn | fail |
 |---|---|---|---|
 | `node` | Node >= 22 | | older Node |
-| `disk` | more than 2 GiB free where the home lives | less than 2 GiB | less than 512 MiB (`skip` when it cannot be read) |
+| `disk` | under 85% used and at least 20 GiB free | at least 85% used | at least 90% used or under 20 GiB free (`skip` when it cannot be read) |
 | `memory` (macOS, Linux) | the swap in use, beside the RAM, and the three processes holding the most memory | swap of 20 % of the RAM or more (and over 2 GiB); on Linux half the swap; on macOS less than 20 % free (`kern.memorystatus_level`) | swap of 40 % of the RAM or more; on Linux 90 % of the swap or less than 5 % of memory available; on macOS less than 10 % free. The host pages, which stalls the server and every job; the hint names the usual fix (restart the process holding the most, such as a system daemon that grew for days). macOS adds swap as it needs it, so only Linux is judged by how full the swap is |
 | `responsiveness` (inside `serve`) | the server's event loop never waited 2 s or more in the last hour | stalls shorter than 10 s | a stall of 10 s or more: webhooks waited longer than senders such as GitHub wait, and schedules fired late. Each stall is also a `server was blocked` line in the log. Skillhook Cloud raises a `health_failing` alert on it |
 | `version` | this is the latest skillhook | a newer version is on npm (hint: `skillhook update --install`) | (`skip` when the check is disabled or the registry does not answer) |
@@ -502,3 +502,14 @@ An exclusive job waits for any job in the same cwd, and blocks other jobs there,
 including other skills; unrelated directories still run concurrently. The guard
 covers one server queue, not direct local processes, multiple servers or external cleanup. Outside Git, nested
 working directories are separate keys. It does not recover previously lost edits.
+
+### Disk admission before a runner starts
+
+Every runner attempt (including fallbacks and replays) checks free space on both
+the job store and workspace volumes. Claude/Codex require 20 GiB; small shell
+relays and cleanup commands require 256 MiB so they can recover headroom. A failed
+or unavailable measurement fails the job before spawning, with a replay hint.
+Low-space failures name bounded size measurements of Skillhook workspaces, jobs
+and logs; a scan that exceeds its deadline is explicitly unmeasured. The health
+report warns at 85% usage and fails at 90% or below the agent headroom floor.
+Skillhook never deletes data as part of admission; the operator owns cleanup.
