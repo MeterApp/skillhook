@@ -3,6 +3,7 @@
 // last run and missing `env:` names. `runDoctor` is `runHealth` without the deep checks. `HealthCache` keeps one report
 // per flavour for the server (`GET /health/checks`), coalesces concurrent calls and emits `health.changed`.
 import { statfsSync } from "node:fs";
+import { diskStatus } from "./disk.js";
 import { findRunningServer, localBaseUrl, probeServer } from "./client.js";
 import { CLOUD_TOKEN_ENV, cloudDisabledByEnv, isSecureCloudUrl, resolveCloudUrl } from "./cloud/config.js";
 import type { LinkStatusView } from "./cloud/link.js";
@@ -138,8 +139,6 @@ export async function macSleepMinutes(): Promise<number | undefined> {
   return acValue ?? value;
 }
 
-const DISK_WARN_BYTES = 2 * 1024 ** 3;
-const DISK_FAIL_BYTES = 512 * 1024 ** 2;
 
 /** The doctor's hint for a newer version: that the background update installs it, or what to run (and why it did not). */
 function updateHint(paths: Paths, config: Config | undefined, latest: string): string {
@@ -204,7 +203,8 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
     const stat = statfsSync(isDirectory(paths.home) ? paths.home : "/");
     const free = Number(stat.bavail) * Number(stat.bsize);
     const total = Number(stat.blocks) * Number(stat.bsize);
-    check("system", "disk", free < DISK_FAIL_BYTES ? "fail" : free < DISK_WARN_BYTES ? "warn" : "ok", `${gib(free)} GiB free of ${gib(total)} GiB for ${paths.home}`, free < DISK_WARN_BYTES ? "free some space; jobs write their transcripts and artifacts under the skillhook home" : undefined, { free_bytes: free, total_bytes: total });
+    const status = diskStatus(free, total);
+    check("system", "disk", status, `${gib(free)} GiB free of ${gib(total)} GiB for ${paths.home}`, status !== "ok" ? "free regenerable caches or completed worktrees; agent jobs require 20 GiB headroom" : undefined, { free_bytes: free, total_bytes: total });
   } catch (error) {
     check("system", "disk", "skip", `could not read free space: ${errorMessage(error)}`);
   }
