@@ -94,6 +94,21 @@ export function probeEnv(env: Record<string, string>): Record<string, string> {
 
 /** Credentials Claude Code prefers to the login in its configuration directory: dropped when a skill names one. */
 const CLAUDE_LOGIN_OVERRIDES = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"];
+/**
+ * What a nested `claude` needs to run as this run's login, re-exported as `SKILLHOOK_NESTED_<name>`: Claude Code drops
+ * `CLAUDE_CODE_OAUTH_TOKEN` (and the API keys) from the environment of the commands it runs, and a login shell's
+ * profile may set `CLAUDE_CONFIG_DIR` to another directory, so the copies are what a tool that starts `claude` reads.
+ */
+export const NESTED_CLAUDE_VARS = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CONFIG_DIR"];
+export const NESTED_PREFIX = "SKILLHOOK_NESTED_";
+
+/** `env` with the copies of `NESTED_CLAUDE_VARS` it holds (any stale copy removed first). */
+export function withNestedLogin(env: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) if (!key.startsWith(NESTED_PREFIX)) out[key] = value;
+  for (const key of NESTED_CLAUDE_VARS) if (env[key]) out[`${NESTED_PREFIX}${key}`] = env[key];
+  return out;
+}
 /** Of those, the API keys: what `runners.claude.auth: api_key` keeps, and what makes the runner ready under it. */
 export const CLAUDE_API_KEY_VARS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
 

@@ -111,6 +111,9 @@
         },
         "strict_mcp": {
           "type": "boolean"
+        },
+        "nested_login": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -702,6 +705,9 @@
                 }
               },
               "strict_mcp": {
+                "type": "boolean"
+              },
+              "nested_login": {
                 "type": "boolean"
               }
             },

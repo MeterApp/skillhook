@@ -11,7 +11,7 @@ import type { WebhookEvent } from "./payload.js";
 import { DEFAULT_HUMAN_WAIT_SECONDS } from "./progress.js";
 import { buildPrompt, type BuiltPrompt } from "./prompt.js";
 import { responseSchemaFor } from "./response.js";
-import { buildRunEnv, getRunner, type AgentApiServer, type RunContext, type Runner, type RunnerInvocation } from "./runners/index.js";
+import { buildRunEnv, getRunner, withNestedLogin, type AgentApiServer, type RunContext, type Runner, type RunnerInvocation } from "./runners/index.js";
 import { shellQuote } from "./runners/types.js";
 import type { Skill } from "./skills.js";
 import { expandTilde, isDirectory } from "./util.js";
@@ -151,6 +151,8 @@ export function prepareRun(input: PrepareRunInput): PreparedRun {
     if (settings.runner !== "shell" && account.runner !== settings.runner) throw new Error(`account "${job.account}" is a ${account.runner} account; this run uses ${settings.runner}`);
     env = withAccountEnv(env, account, input.secrets);
   }
+  // Last, so the copies are of the credential this run actually authenticates with (docs/runners.md#nested-claude).
+  if (settings.runner === "claude" && skill.config.claude?.nested_login) env = withNestedLogin(env);
   const runner = getRunner(settings.runner);
   const agentApi: AgentApiServer | undefined =
     agentApiMode === "mcp" && bin && settings.runner !== "shell"

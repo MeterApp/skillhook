@@ -167,6 +167,8 @@ export const ClaudeOptionsSchema = z
     mcp_servers: McpServersSchema.optional(),
     /** Only the servers in `mcp_servers` (and the job API): Claude Code's own MCP servers, plugins' and the repository's `.mcp.json` are left out of this skill's runs. */
     strict_mcp: z.boolean().optional(),
+    /** The run's own Claude credential and configuration directory also reach the agent's commands, as `SKILLHOOK_NESTED_<name>`, for a tool that starts `claude` itself (`claude -p`, the Agent SDK). Claude Code removes its own credential from the environment of the commands it runs, and a login shell may point `CLAUDE_CONFIG_DIR` elsewhere, so without this such a nested run has no login. */
+    nested_login: z.boolean().optional(),
   })
   .strict();
 export type ClaudeOptions = z.infer<typeof ClaudeOptionsSchema>;
