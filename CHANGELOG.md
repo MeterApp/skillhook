@@ -4,6 +4,10 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.26.0 (2026-12-14)
+
+- Paired servers can receive queued commands and hosted webhooks over an outbound WebSocket. `skillhook cloud status` shows the transport. The link falls back to HTTPS automatically.
+
 ## 0.25.0 (2026-12-11)
 
 - A tool that starts `claude` from inside a Claude run can log in. Claude Code drops `CLAUDE_CODE_OAUTH_TOKEN` from the commands it runs, and a profile may point `CLAUDE_CONFIG_DIR` elsewhere. On a machine whose accounts are token accounts, every nested `claude -p` or Agent SDK call was therefore logged out: Meter's official-rates refresh re-read nothing for days. `claude.nested_login: true` on a skill or hook now gives the run `SKILLHOOK_NESTED_<name>` copies of its own credential and configuration directory for such a tool ([docs/runners.md](docs/runners.md#nested-claude)).

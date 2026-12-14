@@ -4,7 +4,7 @@ The messages between a machine and Skillhook Cloud, as zod schemas in `src/cloud
 
 ## Transport
 
-Outbound HTTPS from the machine only:
+All requests originate on the machine.
 
 | Request | Purpose |
 |---|---|
@@ -15,6 +15,21 @@ Outbound HTTPS from the machine only:
 | `GET /api/agent/skills` | `AssignedSkillsResponse` `{ok, skills: [{name, sha256, allow_unauthenticated?}]}`: the [cloud-managed skills](cloud.md#cloud-managed-skills) the cloud assigns to this machine. Sent on connect, at every snapshot interval and on `skills.sync`, only with `cloud.managed_skills` and a policy that allows `skills.sync`. |
 | `GET /api/agent/skills/<name>` | `AssignedSkillResponse` `{ok, skill: {name, sha256, allow_unauthenticated?}, definition}` with the whole `Definition`; `304` when `If-None-Match: "<sha256>"` names the current one, `404 not_assigned` when the skill is not assigned to this machine. Sent for each skill the listing shows as new or changed, and once right before every job of a cloud-managed skill (five-second timeout). |
 | `POST /api/agent/issues` | `IssueReportRequest` → `IssueReportResponse`: a problem report from a person on the machine (`skillhook cloud report`, MCP `cloud_report_issue`), never from the link. `Authorization: Bearer <machine_token>`, a JSON body of at most `LIMITS.max_issue_report_bytes` (64 KiB). See [Issue reports](#issue-reports). |
+
+### Optional WebSocket for idle delivery
+
+A successful sync with request header `x-skillhook-socket: v1` can return a short-lived opaque ticket in the same
+response header. When absent, keep using HTTPS. The machine opens `/api/agent/socket` on the same cloud with
+`wss:` (`ws:` only for loopback tests). Send the ticket as the first text frame. Never log it or put it in a URL.
+The machine token stays on HTTPS. The Cloud service checks the backing credential again before claiming work.
+
+- After `ready`, send one `pull` while idle. Cloud sends a single v1 `SyncResponse` containing work and an empty
+  acknowledgement. Only HTTPS answers can acknowledge uploads, change hints, rotate tokens or send notices.
+- To interrupt a pull, send `cancel` and wait for `cancelled` or the work already being claimed. Process that work
+  through the usual local policy, delivery verifier and ledgers. Send results and acknowledgements over HTTPS.
+- Answer `ping` with `pong`. On a stalled or broken socket, return to HTTPS long-polling and retry the upgrade
+  with randomized backoff. Refresh machine status over HTTPS at least once a minute while idle. A normal server
+  retirement requests a fresh ticket. An interrupted transfer uses the usual lease and redelivery rules.
 
 ## `SyncRequest`
 
