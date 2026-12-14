@@ -31,6 +31,17 @@ The machine token stays on HTTPS. The Cloud service checks the backing credentia
   with randomized backoff. Refresh machine status over HTTPS at least once a minute while idle. A normal server
   retirement requests a fresh ticket. An interrupted transfer uses the usual lease and redelivery rules.
 
+### Independent ingress
+
+Send `x-skillhook-ingress: v1` with the ticket request. Only `ready+ingress` enables this mode. Plain `ready`
+keeps the idle protocol above. The socket may send one ingress-only `SyncResponse` immediately. Local events
+cancel only the command pull. After local delivery, send the text frame `ingress` to accept the next batch.
+While active, uploads carry `x-skillhook-ingress: socket` so Cloud reserves webhook claims for the socket.
+
+A separate writer sends `POST /api/agent/ingress-acks` with the machine bearer and a JSON array of one to
+`LIMITS.max_ingress_items` protocol `IngressAck` records. Only `{ok: true}` confirms the batch. On failure,
+keep the ledger and revert to ordinary sync. Local transient failures still have no receipt.
+
 ## `SyncRequest`
 
 | Field | Content |
