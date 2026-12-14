@@ -4,6 +4,8 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.26.0 (2026-12-14)
+
 - Paired servers can receive queued commands and hosted webhooks over an outbound WebSocket. `skillhook cloud status` shows the transport. The link falls back to HTTPS automatically.
 
 ## 0.25.0 (2026-12-11)
