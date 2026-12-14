@@ -1,13 +1,15 @@
-// Optional idle transport. Only the configured cloud can offer a ticket, and the
+// Optional outbound transport. Only the configured cloud can offer a ticket, and the
 // ticket never chooses a destination. HTTPS remains the source of all upload acks.
 import { randomInt } from "node:crypto";
 import { LIMITS, PROTOCOL_VERSION, SyncResponseSchema, type SyncResponse } from "./protocol.js";
 
+export const INGRESS_HEADER = "x-skillhook-ingress";
 export const SOCKET_HEADER = "x-skillhook-socket";
 
 export class WorkSocket {
   private socket?: WebSocket;
   private ready = false;
+  private independent = false;
   private timer?: NodeJS.Timeout;
   private pending?: (work?: SyncResponse) => void;
   private cancelling = false;
@@ -16,9 +18,10 @@ export class WorkSocket {
 
   get active(): boolean { return !!this.socket; }
   get connected(): boolean { return this.ready; }
+  get independentIngress(): boolean { return this.independent; }
   get wanted(): boolean { return !this.socket && Date.now() >= this.nextAttempt; }
 
-  offer(url: string, ticket: string, current: () => boolean): void {
+  offer(url: string, ticket: string, current: () => boolean, receive: (items: SyncResponse["ingress"]) => Promise<void>): void {
     if (!this.wanted || !ticket || ticket.length > 1024) return;
     try {
       const endpoint = new URL(`${url}/api/agent/socket`);
@@ -26,6 +29,7 @@ export class WorkSocket {
       if (endpoint.protocol === "https:") endpoint.protocol = "wss:";
       else if (endpoint.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(endpoint.hostname)) endpoint.protocol = "ws:";
       else return;
+      let receiving = false;
       const socket = this.socket = new WebSocket(endpoint);
       this.watchdog(5_000);
       socket.onopen = () => {
@@ -45,22 +49,35 @@ export class WorkSocket {
         const message: unknown = event.data;
         if (typeof message !== "string" || Buffer.byteLength(message) > LIMITS.max_sync_bytes) return this.fail();
         if (!this.ready) {
-          if (message !== "ready") return this.fail();
+          if (message !== "ready" && message !== "ready+ingress") return this.fail();
+          this.independent = message === "ready+ingress";
           this.ready = true;
           if (this.pending) socket.send("pull");
         } else if (message === "ping") {
           socket.send("pong");
           this.failures = 0;
-        } else if (!this.pending) {
-          return this.fail();
-        } else if (message === "cancelled" && this.cancelling) {
+        } else if (message === "cancelled" && this.cancelling && this.pending) {
           this.pending();
         } else {
           try {
             const work = SyncResponseSchema.parse(JSON.parse(message));
             if (work.protocol_version !== PROTOCOL_VERSION || work.min_protocol_version > PROTOCOL_VERSION ||
                 work.ack.events_through || work.ack.command_results.length || work.rotate || work.notice || work.hints || work.next_poll_ms) return this.fail();
-            this.pending(work);
+            if (this.independent && work.ingress.length) {
+              // An ingress frame never consumes the idle command pull. Allow one
+              // batch at a time, even while HTTPS or a command is still running.
+              if (receiving || work.commands.length) return this.fail();
+              receiving = true;
+              void receive(work.ingress).then(() => {
+                if (socket !== this.socket) return;
+                if (!current()) return this.close();
+                receiving = false;
+                socket.send("ingress");
+              }).catch(() => { if (socket === this.socket) this.fail(); });
+            } else {
+              if (!this.pending) return this.fail();
+              this.pending(work);
+            }
           } catch {
             return this.fail();
           }
@@ -104,7 +121,7 @@ export class WorkSocket {
     this.timer = setTimeout(() => this.fail(), ms);
   }
 
-  private fail(): void {
+  fail(): void {
     // Keep serving over HTTPS while a blocked or unstable network cools down.
     const delay = Math.min(300_000, 15_000 * 2 ** Math.min(this.failures++, 5));
     this.nextAttempt = Date.now() + randomInt(delay / 2, delay + 1);
@@ -115,6 +132,7 @@ export class WorkSocket {
     const previous = this.socket;
     this.socket = undefined;
     this.ready = false;
+    this.independent = false;
     clearTimeout(this.timer);
     this.pending?.();
     previous?.close();

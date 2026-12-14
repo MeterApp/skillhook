@@ -228,6 +228,8 @@ fixed views still work there).
 
 When Cloud offers a ticket, the running server opens a secure outbound WebSocket to the same host. While idle it
 can receive a batch of commands and hosted webhooks directly. `skillhook cloud status` shows the active transport.
+With a compatible Cloud, hosted webhooks arrive even during large event uploads and commands. The machine
+confirms local delivery separately. `skillhook cloud status --json` reports `independent_ingress` on the link.
 If an upgrade fails, the connection goes quiet or the network blocks WebSockets, the machine keeps working over
 HTTPS and retries the upgrade with backoff. No inbound port, tunnel setup or extra credential is required.
 

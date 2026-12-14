@@ -141,7 +141,7 @@ function ingress(partial: Partial<IngressItem> & { id: string }): IngressItem {
 }
 
 describe("the optional idle WebSocket", () => {
-  async function connected() {
+  async function connected(independent = false, intercept?: (url: string, init?: RequestInit) => Promise<Response | undefined>) {
     const sent: string[] = [];
     let peer: FakeSocket | undefined;
     class FakeSocket {
@@ -159,7 +159,9 @@ describe("the optional idle WebSocket", () => {
     }
     vi.stubGlobal("WebSocket", FakeSocket);
     cleanups.push(() => vi.unstubAllGlobals());
-    const link = await setup({ fetchImpl: async (input, init) => {
+    const link = await setup({ localBaseUrl: () => "http://127.0.0.1:12345", fetchImpl: async (input, init) => {
+      const intercepted = await intercept?.(String(input), init);
+      if (intercepted) return intercepted;
       const answer = await fetch(input, init);
       const headers = new Headers(answer.headers);
       if (new Headers(init?.headers).get("x-skillhook-socket") === "v1") headers.set("x-skillhook-socket", "fake-ticket");
@@ -169,10 +171,85 @@ describe("the optional idle WebSocket", () => {
     await waitUntil(() => sent.length === 1);
     expect(sent).toEqual(["fake-ticket"]);
     expect(peer!.url.href).toBe(link.fake.url.replace("http:", "ws:") + "/api/agent/socket");
-    peer!.receive("ready");
+    peer!.receive(independent ? "ready+ingress" : "ready");
     await waitUntil(() => sent.includes("pull"));
     return { ...link, peer: peer!, sent };
   }
+
+  const delivery = (id: string) => JSON.stringify({ ok: true, protocol_version: 1, min_protocol_version: 1,
+    server_time: new Date().toISOString(), ack: { events_through: 0, command_results: [] },
+    commands: [], ingress: [ingress({ id })], next_poll_ms: 0 });
+
+  it("delivers and acknowledges while an unrelated upload is blocked, without waiting for an idle pull", async () => {
+    let unblock!: () => void;
+    const upload = new Promise<void>((resolve) => { unblock = resolve; });
+    let blocked = false;
+    const local: string[] = [];
+    const receipts: string[] = [];
+    const { link, sent, peer, events, store, fake } = await connected(true, async (url, init) => {
+      const headers = new Headers(init?.headers);
+      if (url.endsWith("/api/agent/sync") && headers.get("x-skillhook-ingress") === "socket") {
+        blocked = true;
+        await upload;
+      } else if (url.endsWith("/hooks/hello")) {
+        local.push(headers.get("x-skillhook-ingress-id")!);
+        return Response.json({}, { status: 202 });
+      } else if (url.endsWith("/api/agent/ingress-acks")) {
+        receipts.push(...JSON.parse(String(init?.body)).map((ack: { id: string }) => ack.id));
+        return Response.json({ ok: true });
+      }
+      return undefined;
+    });
+    try {
+      events.emit("job.updated", { job: newJob(store), fields: ["pid"] });
+      peer.receive("cancelled");
+      await waitUntil(() => blocked);
+      expect(link.status().independent_ingress).toBe(true);
+      for (const [i, id] of ["first", "second", "first"].entries()) {
+        peer.receive(delivery(id));
+        await waitUntil(() => sent.filter((frame) => frame === "ingress").length === i + 1);
+      }
+      expect(local).toEqual(["first", "second"]);
+      expect(receipts).toEqual(["first", "second", "first"]);
+      expect(sent.filter((frame) => frame === "pull")).toHaveLength(1);
+    } finally {
+      unblock();
+    }
+    await waitUntil(() => sent.filter((frame) => frame === "pull").length === 2);
+    expect(fake.ingressAcks).toEqual([]);
+  });
+
+  it("keeps command cancellation independent and defers a transient local failure", async () => {
+    const { peer, sent, events, store, fake } = await connected(true, async (url) => {
+      if (url.endsWith("/hooks/hello")) return Response.json({}, { status: 503 });
+      return undefined;
+    });
+    events.emit("job.updated", { job: newJob(store), fields: ["pid"] });
+    peer.receive(delivery("transient"));
+    await waitUntil(() => sent.includes("ingress"));
+    expect(sent.at(-1)).toBe("ingress");
+    peer.receive("cancelled");
+    await waitUntil(() => sent.filter((frame) => frame === "pull").length === 2);
+    expect(fake.ingressAcks).toEqual([]);
+    expect(peer.closed).toBe(false);
+  });
+
+  it("falls back with the durable acknowledgement when its separate upload fails", async () => {
+    let delivered = 0;
+    const { peer, fake } = await connected(true, async (url) => {
+      if (url.endsWith("/hooks/hello")) {
+        delivered++;
+        return Response.json({}, { status: 202 });
+      }
+      if (url.endsWith("/api/agent/ingress-acks")) return Response.json({}, { status: 503 });
+      return undefined;
+    });
+    peer.receive(delivery("retry"));
+    await waitUntil(() => fake.ingressAcks.length > 0);
+    expect(fake.ingressAcks[0]).toMatchObject({ id: "retry", outcome: "accepted" });
+    expect(peer.closed).toBe(true);
+    expect(delivered).toBe(1);
+  });
 
   it("delivers a racing claim once, uploads local events and results over HTTPS and reuses the socket", async () => {
     const { fake, link, peer, events, store, sent } = await connected();

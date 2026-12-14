@@ -4,6 +4,10 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.28.0 (2026-12-14)
+
+- Hosted webhooks can arrive and be acknowledged while the machine uploads events or runs a command. The link negotiates this with Cloud automatically and retains HTTPS fallback.
+
 ## 0.27.0 (2026-12-14)
 
 - Paired Claude and Codex jobs carry the research and release workflow across projects and resumed sessions. Operators can enable `cloud.research` for an automatic project lookup before each run ([docs/cloud.md](docs/cloud.md#research-before-a-run)).
