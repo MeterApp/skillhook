@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, type IncomingHttpHeaders, type Server } from "node:http";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AccountStateStore } from "../accounts.js";
 import { ConfigRef, loadConfig, type Config } from "../config.js";
 import { DeliveryLog } from "../delivery-log.js";
@@ -139,6 +139,96 @@ function newJob(store: JobStore): JobRecord {
 function ingress(partial: Partial<IngressItem> & { id: string }): IngressItem {
   return { skill: "hello", received_at: new Date().toISOString(), method: "POST", path: "/hooks/hello", query: {}, headers: { "content-type": "application/json" }, body_base64: Buffer.from('{"a":1}').toString("base64"), content_type: "application/json", source_ip: "203.0.113.7", ...partial };
 }
+
+describe("the optional idle WebSocket", () => {
+  async function connected() {
+    const sent: string[] = [];
+    let peer: FakeSocket | undefined;
+    class FakeSocket {
+      onopen?: () => void;
+      onmessage?: (event: { data: string }) => void;
+      onerror?: () => void;
+      closed = false;
+      constructor(readonly url: URL) {
+        peer = this;
+        queueMicrotask(() => this.onopen?.());
+      }
+      send(message: string) { sent.push(message); }
+      receive(data: string) { this.onmessage?.({ data }); }
+      close() { this.closed = true; }
+    }
+    vi.stubGlobal("WebSocket", FakeSocket);
+    cleanups.push(() => vi.unstubAllGlobals());
+    const link = await setup({ fetchImpl: async (input, init) => {
+      const answer = await fetch(input, init);
+      const headers = new Headers(answer.headers);
+      if (new Headers(init?.headers).get("x-skillhook-socket") === "v1") headers.set("x-skillhook-socket", "fake-ticket");
+      return new Response(answer.body, { status: answer.status, headers });
+    } });
+    link.link.start();
+    await waitUntil(() => sent.length === 1);
+    expect(sent).toEqual(["fake-ticket"]);
+    expect(peer!.url.href).toBe(link.fake.url.replace("http:", "ws:") + "/api/agent/socket");
+    peer!.receive("ready");
+    await waitUntil(() => sent.includes("pull"));
+    return { ...link, peer: peer!, sent };
+  }
+
+  it("delivers a racing claim once, uploads local events and results over HTTPS and reuses the socket", async () => {
+    const { fake, link, peer, events, store, sent } = await connected();
+    expect(link.status().transport).toBe("websocket");
+    peer.receive("ping");
+    expect(sent.at(-1)).toBe("pong");
+    events.emit("job.updated", { job: newJob(store), fields: ["pid"] });
+    expect(sent.at(-1)).toBe("cancel");
+    peer.receive(JSON.stringify({ ok: true, protocol_version: 1, min_protocol_version: 1, server_time: new Date().toISOString(),
+      ack: { events_through: 0, command_results: [] }, commands: [cmd("socket-job", "ping")], ingress: [], next_poll_ms: 0 }));
+    await waitUntil(() => sent.filter((frame) => frame === "pull").length === 2);
+    expect(fake.results.map((row) => row.command_id)).toEqual(["socket-job"]);
+    expect(fake.requests.flatMap((req) => req.events).some((e) => e.type === "job.updated")).toBe(true);
+    expect(fake.requests.some((req) => req.wait)).toBe(false);
+    expect(peer.closed).toBe(false);
+  });
+
+  it("interrupts an idle pull for a local event, then returns to the same socket", async () => {
+    const { fake, peer, events, store, sent } = await connected();
+    events.emit("job.updated", { job: newJob(store), fields: ["pid"] });
+    expect(sent.at(-1)).toBe("cancel");
+    peer.receive("cancelled");
+    await waitUntil(() => sent.filter((frame) => frame === "pull").length === 2);
+    expect(fake.requests.at(-1)?.events.some((e) => e.type === "job.updated")).toBe(true);
+    expect(sent.filter((frame) => frame === "fake-ticket")).toHaveLength(1);
+    expect(peer.closed).toBe(false);
+  });
+
+  it("goes back to HTTPS immediately after a broken socket and backs off before retrying", async () => {
+    const { fake, link, peer } = await connected();
+    peer.onerror?.();
+    await waitUntil(() => fake.requests.some((req) => req.wait));
+    expect(link.status().transport).toBe("https");
+    expect(peer.closed).toBe(true);
+    expect((await runCommands(fake, [cmd("fallback", "ping")])).fallback?.ok).toBe(true);
+  });
+
+  it("cannot acknowledge unsent uploads via the socket", async () => {
+    const { fake, peer } = await connected();
+    peer.receive(JSON.stringify({ ok: true, protocol_version: 1, min_protocol_version: 1, server_time: new Date().toISOString(),
+      ack: { events_through: 999, command_results: [] }, commands: [cmd("invalid", "ping")], ingress: [], next_poll_ms: 0 }));
+    await waitUntil(() => fake.requests.some((req) => req.wait));
+    expect(fake.results).toEqual([]);
+    expect(peer.closed).toBe(true);
+  });
+
+  it("closes on disable and ignores work from the stale connection", async () => {
+    const { fake, config, link, peer } = await connected();
+    config.cloud.enabled = false;
+    link.wake();
+    peer.receive("cancelled");
+    await waitUntil(() => link.status().state === "disabled");
+    expect(peer.closed).toBe(true);
+    expect(fake.results).toEqual([]);
+  });
+});
 
 describe("CloudLink", () => {
   it("pulls the cloud's assigned skills on connect, on skills.sync, and adopts a home skill the cloud already mirrors", async () => {

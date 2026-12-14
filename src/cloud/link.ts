@@ -5,6 +5,7 @@
 // `disconnect` take effect within seconds. See docs/cloud.md and docs/cloud-protocol.md.
 import { createHash, randomInt, randomUUID } from "node:crypto";
 import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { safeEqual } from "../auth.js";
 import { listAccounts } from "../accounts.js";
 import type { Config } from "../config.js";
 import { readDeliveryBody, type DeliveryLog } from "../delivery-log.js";
@@ -28,6 +29,7 @@ import { CommandLedger, IngressLedger, Outbox } from "./outbox.js";
 import { machineInfo } from "./pair.js";
 import { LIMITS, PROTOCOL_VERSION, SyncResponseSchema, type CloudEventType, type CommandType, type EventEnvelope, type Hints, type LinkReason, type LinkState, type LinkStatus, type SyncRequest, type SyncResponse } from "./protocol.js";
 import { accountStateForUpload, capText, readinessForUpload, redactUpload, scrubSecrets, scrubValues } from "./redact.js";
+import { SOCKET_HEADER, WorkSocket } from "./socket.js";
 import { buildSnapshot } from "./snapshot.js";
 
 export interface CloudLinkDeps {
@@ -106,6 +108,7 @@ export interface LinkStatusView extends LinkStatus {
   last_error: string | null;
   connected_since: string | null;
   syncs: number;
+  transport?: "websocket" | "https";
   ingress_urls: Record<string, string>;
   events_seq: number;
 }
@@ -167,6 +170,10 @@ export class CloudLink {
   private lastError: string | null = null;
   private connectedSince: string | null = null;
   private syncs = 0;
+  private readonly socket = new WorkSocket();
+  private socketCurrent?: () => boolean;
+  private heartbeatAt = 0;
+  private refreshSocket = false;
   private needsStartEvent = true;
   private loopDone?: Promise<void>;
 
@@ -221,6 +228,7 @@ export class CloudLink {
       last_error: this.lastError,
       connected_since: this.connectedSince,
       syncs: this.syncs,
+      ...(this.state === "connected" || this.state === "degraded" ? { transport: this.socket.connected ? "websocket" as const : "https" as const } : {}),
       ingress_urls: this.hints.ingress_urls ?? {},
       events_seq: this.outbox.seq(),
     };
@@ -238,13 +246,14 @@ export class CloudLink {
       }
       this.spool(event);
     });
-    this.loopDone = this.loop().catch((error: unknown) => this.deps.logger.error("cloud link loop ended", { error: errorMessage(error) }, error));
+    this.loopDone = this.loop().catch((error: unknown) => this.deps.logger.error("cloud link loop ended", { error: errorMessage(error) }, error)).finally(() => this.socket.close());
   }
 
   /** Stops the loop; when connected, one last sync carries `link.stopped` and whatever is pending (bounded by `stopSyncTimeoutMs`). */
   async stop(reason = "shutdown"): Promise<void> {
     if (!this.running) return;
     this.running = false;
+    this.socket.close();
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     if (this.watchTimer) clearInterval(this.watchTimer);
@@ -564,6 +573,7 @@ export class CloudLink {
   private async loop(): Promise<void> {
     this.outbox.load();
     while (this.running) {
+      if (this.socket.active && !this.socketCurrent?.()) this.socket.close();
       const cloud = this.deps.config.cloud;
       if (cloudDisabledByEnv(this.env())) {
         this.setState("disabled", "env_disabled");
@@ -593,6 +603,7 @@ export class CloudLink {
         delay = await this.sync({ wait: true, timeoutMs: this.timing.syncTimeoutMs });
         this.failures = 0;
       } catch (error) {
+        this.socket.close();
         delay = this.handleFailure(error);
       }
       if (this.running) await this.sleep(delay);
@@ -682,7 +693,10 @@ export class CloudLink {
       this.healthDue = false;
       void this.deps.health
         .get({ deep: true, network: false, refresh: healthSoon })
-        .then(({ report }) => this.outbox.append(machineId, "health.report", scrubSecrets(report, scrubValues(this.deps.fileSecrets(), this.deps.config.cloud))))
+        .then(({ report }) => {
+          this.outbox.append(machineId, "health.report", scrubSecrets(report, scrubValues(this.deps.fileSecrets(), this.deps.config.cloud)));
+          this.wake();
+        })
         .catch((error: unknown) => this.deps.logger.warn("health report for the cloud failed", { error: errorMessage(error) }));
     }
     const events = this.outbox.pending(Math.min(this.maxBatch, this.hints.max_batch_events ?? LIMITS.max_events_per_sync), LIMITS.max_sync_bytes - 512 * 1024);
@@ -692,11 +706,12 @@ export class CloudLink {
     // Watched output rides along; it is not kept if this request fails.
     const transient = this.transient.splice(0, Math.max(0, Math.min(this.maxBatch, LIMITS.max_events_per_sync) - events.length));
     const idle = options.wait && !events.length && !transient.length && !commandResults.length && !ingressAcks.length && !commandsReceived.length && !snapshotDue && this.hints.mode !== "idle";
+    const waitOnSocket = idle && this.socket.active && now < this.heartbeatAt;
     const state = this.deps.serverState();
     const request: SyncRequest = {
       protocol_version: PROTOCOL_VERSION,
       sent_at: nowIso(),
-      wait: idle,
+      wait: idle && !this.socket.active && !this.refreshSocket,
       machine: { id: machineId, ...machineInfo(state, cloud.enabled ? this.deps.config.public_url : undefined) },
       status: { queue: this.queueStats(), running_jobs: this.runningJobs(), link: { state: this.state === "connecting" || this.state === "disabled" || this.state === "disconnected" ? "connecting" : this.state, ...(this.reason ? { reason: this.reason } : {}), mode: cloud.mode, outbox_depth: this.outbox.depth(), dropped_total: this.outbox.droppedTotal(), watched_jobs: this.watches.size } },
       ...(snapshotDue ? { snapshot: this.snapshot() } : {}),
@@ -707,15 +722,44 @@ export class CloudLink {
     };
     this.lastBatch = events.map((event) => event.seq ?? 0);
     this.inflight = new AbortController();
-    this.inflightIdle = idle;
+    this.inflightIdle = request.wait || waitOnSocket;
     let response: SyncResponse;
     try {
       const signal = this.inflight.signal;
-      const fetchImpl = this.deps.fetchImpl ?? fetch;
-      const answer = await cloudRequest(url, "/api/agent/sync", { token, body: request, timeoutMs: options.timeoutMs, maxResponseBytes: LIMITS.max_sync_bytes, fetchImpl: (input, init) => fetchImpl(input, { ...init, signal: signal.aborted ? signal : anySignal([signal, init?.signal ?? undefined]) }) });
-      const parsed = SyncResponseSchema.safeParse(answer.body);
-      if (!parsed.success) throw new CloudHttpError(answer.status, "protocol_error", "the cloud answered with something this version does not understand");
-      response = parsed.data;
+      if (waitOnSocket) {
+        const nextSnapshot = this.lastSnapshotAt + (this.hints.snapshot_interval_s ?? cloud.snapshot_interval_seconds) * 1000;
+        const work = await this.socket.pull(signal, Math.min(this.heartbeatAt, nextSnapshot) - now);
+        // A normal server retirement gets a fresh ticket immediately. Failed
+        // upgrades instead return to long polling during the reconnect backoff.
+        this.refreshSocket = !this.socket.active && this.socket.wanted;
+        if (!work || !this.socketCurrent?.()) return 0; // rebuild from the live outbox, credentials and config
+        response = work;
+      } else {
+        const fetchImpl = this.deps.fetchImpl ?? fetch;
+        this.refreshSocket = false;
+        const offer = this.running && this.socket.wanted;
+        const answer = await cloudRequest(url, "/api/agent/sync", {
+          token, body: request, timeoutMs: options.timeoutMs, maxResponseBytes: LIMITS.max_sync_bytes,
+          headers: offer ? { [SOCKET_HEADER]: "v1" } : undefined,
+          fetchImpl: (input, init) => fetchImpl(input, { ...init, signal: signal.aborted ? signal : anySignal([signal, init?.signal ?? undefined]) }),
+        });
+        const parsed = SyncResponseSchema.safeParse(answer.body);
+        if (!parsed.success) throw new CloudHttpError(answer.status, "protocol_error", "the cloud answered with something this version does not understand");
+        response = parsed.data;
+        this.heartbeatAt = now + 60_000;
+        const ticket = offer && answer.headers.get(SOCKET_HEADER);
+        if (ticket && !response.rotate) {
+          const current = () => {
+            const live = this.deps.config.cloud;
+            return this.running && live.enabled && !cloudDisabledByEnv(this.env()) && live.machine_id === machineId &&
+              resolveCloudUrl(this.env(), live) === url && safeEqual(this.deps.secrets()[CLOUD_TOKEN_ENV] ?? "", token);
+          };
+          if (current()) {
+            this.socketCurrent = current;
+            this.socket.offer(url, ticket, current);
+          }
+        }
+      }
     } finally {
       this.inflight = undefined;
       this.inflightIdle = false;
