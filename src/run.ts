@@ -77,6 +77,7 @@ export interface PreparedRun {
 }
 
 export interface PrepareRunInput {
+  research?: string;
   skill: Skill;
   config: Config;
   secrets: Secrets;
@@ -103,6 +104,7 @@ export function prepareRun(input: PrepareRunInput): PreparedRun {
   const humanWaitSeconds = skill.config.human_wait_seconds ?? DEFAULT_HUMAN_WAIT_SECONDS;
   const resume = job.resume && job.answer ? { originalJob: job.resume_of ?? job.id, question: job.question, answer: job.answer, fresh: false } : job.resume_of && job.answer ? { originalJob: job.resume_of, question: job.question, answer: job.answer, fresh: true } : undefined;
   const built = buildPrompt({
+    research: input.research,
     skill,
     event: input.event,
     jobId: job.id,

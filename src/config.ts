@@ -202,6 +202,8 @@ export const ConfigSchema = z
       .object({
         enabled: z.boolean().default(false),
         url: z.url().default(DEFAULT_CLOUD_URL),
+        /** Fetch a bounded research digest before agent runs with the local operator's Cloud login. */
+        research: z.boolean().default(false),
         /** Assigned by the cloud at pairing. */
         machine_id: z.string().max(200).optional(),
         /** `observe`: the cloud may only read; `control`: it may also run skills, answer jobs, change config and restart. */

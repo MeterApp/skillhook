@@ -128,3 +128,9 @@ person pays in the browser, and switching or cancelling a paid plan is their cli
 `--json` prints the cloud's answer as it came. A tool's options follow its name. skillhook's own options (`--json`,
 `--help`, `--version`, `--dir`) mean the same anywhere on the line, so a text that is one of them goes after an equals
 sign: `--answer=--help`.
+
+## Learning from releases
+
+For improvement work, start with `get_research` by topic across products, then by project for releases and checks due. Check prior failures, stop reasons and open tests before proposing another. Prioritise sustained gains and replicate a single win on a fresh cohort. For a retry cite its parent and explain the adaptation.
+
+Within the existing charter, use `save_stream` for the project and rationale, `save_measure` before exposure, and `record_change` to link the repository, PR number and stream. Record production only with verified deployment evidence. Have a separate reviewer use `grade_measure` with a lesson and follow-up or a reason to stop. Keep evidence aggregate and redacted. If a tool is missing, report the gap. Never infer approval from an earlier decision.

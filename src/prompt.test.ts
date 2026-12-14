@@ -91,6 +91,9 @@ describe("buildPrompt", () => {
     expect(resumed.prompt).toContain("<human_question>\nA or B?\nOptions: A | B\n</human_question>");
     expect(resumed.prompt).toContain("<human_answer>\nB: Go with B\n(answered by ada)\n</human_answer>");
     expect(resumed.appendedEvent).toBe(false);
+    const research = "Check research before retrying";
+    expect(buildPrompt({ ...base, research }).guardrails).toContain(research);
+    expect(buildPrompt({ ...base, research, resume: { originalJob: "j0", question, answer, fresh: false } }).guardrails).toContain(research);
     expect(resumed.guardrails).toContain("continuing an earlier run because a person answered");
     expect(resumed.guardrails).toContain("do not redo work that is already done");
     const fresh = buildPrompt({ ...base, event: { ...base.event, trigger: "resume" }, resume: { originalJob: "j0", answer: { text: "do B", at: "2026-09-28T12:00:00.000Z" }, fresh: true } });

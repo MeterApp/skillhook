@@ -16,6 +16,8 @@ import { answerQuestion, readTimeline, type JobAnswer, type JobQuestion, type Pr
 import { deriveOutcome, resolveJobResponse } from "./response.js";
 import { AccountStateStore, getAccount, isLimited, nearLimitWindows, orderPool, poolFor, stateAfterRun, taskTargets, usageFromRun, usageMoved, type AccountState, type RunnerTarget } from "./accounts.js";
 import type { ReadinessCache, RunnerReadiness } from "./readiness.js";
+import { researchContext } from "./cloud/research.js";
+import { projectName } from "./follow-up.js";
 import { prepareRun, resolveRunSettings } from "./run.js";
 import { buildRunEnv, claudeConfigDir } from "./runners/env.js";
 import { classifyFailure, type FailureKind, type FallbackTrigger, type JobFailure } from "./runners/failure.js";
@@ -774,8 +776,15 @@ export class JobQueue extends EventEmitter {
     let prepared: ReturnType<typeof prepareRun>;
     try {
       await (this.deps.diskCheck ?? assertJobDisk)(store.jobsDir, running.workspace?.cwd ?? job.cwd ?? process.cwd(), job.runner);
+      const project = job.project ?? (skill.source.type === "project" ? projectName(skill.source.dir, path.dirname(store.jobsDir)) : undefined);
+      const fileSecrets = this.deps.fileSecrets?.();
+      const research = await researchContext(config.cloud, job.runner, fileSecrets, this.deps.processEnv ?? process.env, project);
+      if (running.cancelled || this.stopping) {
+        const status = this.stopping ? "interrupted" : "cancelled";
+        return { status, patch: { status, error: "Stopped before the runner started" }, producedOutput: false, startedAt };
+      }
       if (running.project) assertProjectCommit(running.project.dir, running.project.commit);
-      prepared = prepareRun({ skill, config, secrets: this.deps.secrets(), fileSecrets: this.deps.fileSecrets?.(), store, job, event: store.readEvent(job.id), cwd: running.workspace?.cwd ?? job.cwd, processEnv: this.deps.processEnv });
+      prepared = prepareRun({ skill, config, research, secrets: this.deps.secrets(), fileSecrets, store, job, event: store.readEvent(job.id), cwd: running.workspace?.cwd ?? job.cwd, processEnv: this.deps.processEnv });
     } catch (error) {
       return fail(errorMessage(error));
     }
