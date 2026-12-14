@@ -4,6 +4,7 @@ import type { JobAnswer, JobQuestion } from "./progress.js";
 import { getPath, truncate } from "./util.js";
 
 export interface PromptInput {
+  research?: string;
   skill: Skill;
   event: WebhookEvent;
   jobId: string;
@@ -141,6 +142,7 @@ export function buildGuardrails(input: PromptInput): string {
     describeResponse(input),
     ...describeAgentApi(input),
     ...describeResume(input),
+    ...(input.research ? [input.research] : []),
   ].join("\n");
 }
 
