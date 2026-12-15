@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { isWaitingForHuman, JobStore } from "./jobs.js";
 import type { WebhookEvent } from "./payload.js";
 import { tempHome } from "./test-support/helpers.js";
@@ -144,6 +144,36 @@ describe("JobStore", () => {
     const restarted = new JobStore(s.jobsDir, { maxJobs: 100, dedupeWindowSeconds: 1 });
     expect(restarted.seenDelivery("a", "ingress:one", start + 71 * 60 * 60 * 1000)).toBe("job-1");
     expect(restarted.seenDelivery("a", "ingress:one", start + 73 * 60 * 60 * 1000)).toBeUndefined();
+  });
+
+  it("coalesces daemon pruning and protects an unfinished resume without scanning retained job records", async () => {
+    const s = store(100);
+    const make = (n: number, resume_of?: string) => s.create({
+      id: `20260928T1200${String(n).padStart(2, "0")}Z-aaaaaa`, skill: "a", trigger: resume_of ? "resume" : "webhook",
+      runner: "shell", source: { ip: "", method: "POST", path: "", content_type: null }, resume_of, event: event("a", {}),
+    });
+    const parent = make(0);
+    s.update(parent.id, { status: "succeeded" });
+    const child = make(1, parent.id);
+    for (let i = 2; i < 40; i++) make(i);
+    const errors = vi.fn();
+    s.deferPruning(errors);
+    s.recoverOnStartup();
+    s.configure({ maxJobs: 40, dedupeWindowSeconds: 60 });
+    const prune = vi.spyOn(s, "prune");
+    const get = vi.spyOn(s, "get");
+    make(40);
+    make(41);
+    expect(prune).not.toHaveBeenCalled();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(prune).toHaveBeenCalledOnce();
+    expect(get.mock.calls.length).toBeLessThan(4);
+    expect(s.get(parent.id)).toBeDefined();
+    s.update(child.id, { status: "succeeded" });
+    make(42);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(s.get(parent.id)).toBeUndefined();
+    expect(errors).not.toHaveBeenCalled();
   });
 
   it("recovers on startup and prunes finished jobs beyond the limit", async () => {

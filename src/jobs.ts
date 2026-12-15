@@ -237,6 +237,23 @@ interface DeliveryIndex {
 export class JobStore {
   private readonly deliveriesFile: string;
   private deliveries: DeliveryIndex | null = null;
+  // The daemon already reads every job once on startup. Maintain the live
+  // resume links incrementally so retention never scans every record per hook.
+  private activeResumes?: Map<string, string>;
+  private pruneScheduled = false;
+  private pruneError?: (error: unknown) => void;
+
+  /** Coalesce daemon retention work outside admission. One-shot callers still
+   * prune immediately, including the explicit jobs prune command. */
+  deferPruning(onError: (error: unknown) => void): void {
+    this.pruneError = onError;
+  }
+
+  private rememberResume(job: JobRecord): void {
+    if (!this.activeResumes) return;
+    if (job.resume_of && !isTerminal(job.status)) this.activeResumes.set(job.id, job.resume_of);
+    else this.activeResumes.delete(job.id);
+  }
 
   constructor(
     public readonly jobsDir: string,
@@ -293,7 +310,15 @@ export class JobStore {
     writeJsonFile(paths.event, { ...input.event, id, skill: input.skill });
     if (input.rawBody && input.event.body_kind === "binary") writeFileSync(paths.body, input.rawBody, { mode: 0o600 });
     writeJsonFile(paths.job, record);
-    this.prune();
+    this.rememberResume(record);
+    if (!this.pruneError) this.prune();
+    else if (!this.pruneScheduled) {
+      this.pruneScheduled = true;
+      setImmediate(() => {
+        this.pruneScheduled = false;
+        try { this.prune(); } catch (error) { this.pruneError?.(error); }
+      }).unref();
+    }
     return record;
   }
 
@@ -323,6 +348,7 @@ export class JobStore {
     if (current.status !== next.status && isTerminal(next.status)) separateResumeDecision(next, true);
     for (const key of Object.keys(next) as (keyof JobRecord)[]) if (next[key] === undefined) delete next[key];
     writeJsonFile(this.pathsFor(id).job, next);
+    this.rememberResume(next);
     return next;
   }
 
@@ -395,13 +421,14 @@ export class JobStore {
 
   /** Called once at server start: running jobs from a previous process are lost; queued ones are re-run. */
   recoverOnStartup(): { interrupted: JobRecord[]; queued: JobRecord[] } {
+    if (this.pruneError) this.activeResumes = new Map();
     const interrupted: JobRecord[] = [];
     const queued: JobRecord[] = [];
     for (const id of this.ids()) {
       const job = this.get(id);
       if (!job) continue;
       if (job.status === "running") interrupted.push(this.update(id, { status: "interrupted", finished_at: nowIso(), error: "server restarted while the job was running", outcome: "failed" }));
-      else if (job.status === "queued") queued.push(job);
+      else if (job.status === "queued") { this.rememberResume(job); queued.push(job); }
     }
     const file = path.join(this.jobsDir, ".queue-order.json");
     const saved = readJsonFileOr<unknown>(file, []);
@@ -450,7 +477,7 @@ export class JobStore {
     if (ids.length <= keep) return 0;
     // Creating a resume can prune its now-answered parent before answerJob links
     // resolved_by or copies an ad-hoc skill. Keep that source until the resume ends.
-    const resumeParents = new Set(ids.flatMap((id) => {
+    const resumeParents = new Set(this.activeResumes?.values() ?? ids.flatMap((id) => {
       const job = this.get(id);
       return job?.resume_of && !isTerminal(job.status) ? [job.resume_of] : [];
     }));
@@ -470,6 +497,7 @@ export class JobStore {
     const paths = this.pathsFor(id);
     if (!existsSync(paths.dir)) return false;
     rmSync(paths.dir, { recursive: true, force: true });
+    this.activeResumes?.delete(id);
     return true;
   }
 }
