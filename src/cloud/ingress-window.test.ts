@@ -4,7 +4,7 @@ import type { SyncResponse } from "./protocol.js";
 
 const batch = (id: string) => ({ commands: [], ingress: [{ id }] }) as unknown as SyncResponse;
 
-it("keeps one batch in reserve while the main loop is blocked, with ordered handoff", () => {
+it("hands off both batches before a reconnect and keeps read-ahead bounded", () => {
   const send = vi.fn();
   const forward = vi.fn();
   const socket = ingressWindow(send, forward);
@@ -13,10 +13,10 @@ it("keeps one batch in reserve while the main loop is blocked, with ordered hand
   socket.incoming(batch("2"));
   socket.incoming("ping");
   expect(send.mock.calls).toEqual([["ingress"]]);
-  expect(forward.mock.calls).toEqual([["ready+ingress"], [batch("1")], ["ping"]]);
+  expect(forward.mock.calls).toEqual([["ready+ingress"], [batch("1")], [batch("2")], ["ping"]]);
   expect(() => socket.incoming(batch("3"))).toThrow();
   socket.outgoing("ingress");
-  expect(forward).toHaveBeenLastCalledWith(batch("2"));
+  expect(forward).toHaveBeenCalledTimes(4);
   expect(send).toHaveBeenCalledTimes(2);
   socket.outgoing("ingress");
   expect(send).toHaveBeenCalledTimes(2);

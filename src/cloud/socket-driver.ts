@@ -6,6 +6,7 @@ import { LIMITS, PROTOCOL_VERSION, SyncResponseSchema, type SyncResponse } from 
 
 export type Frame = "ping" | "ready" | "ready+ingress" | "cancelled" | SyncResponse;
 export interface Driver {
+  readonly readsAhead?: boolean;
   send(frame: string): void;
   close(): void;
 }
@@ -62,6 +63,7 @@ export function threadedDriver(endpoint: URL, handlers: Handlers): Driver {
   worker.on("exit", () => { if (!closed) handlers.error(); });
   worker.unref();
   return {
+    readsAhead: true,
     send(frame) { if (!closed) worker.postMessage(frame); },
     close() {
       closed = true;

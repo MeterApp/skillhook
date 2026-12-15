@@ -35,6 +35,15 @@ test("worker verifies before decoding, applies filters and bounds pending work",
   await Promise.all(pending);
 });
 
+test("a finished verification survives a main-loop pause longer than its deadline", async (t) => {
+  const pool = new WebhookPool(1, 1000);
+  t.after(() => pool.close());
+  await pool.prepare(input); // start the worker before blocking this thread
+  const result = pool.prepare(input);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1200);
+  assert.equal((await result).ok, true);
+});
+
 test("hosted admission and durable receipt finish during a blocked job, duplicate runs once", { timeout: 20_000 }, async (t) => {
   const paths = tempHome("webhook-worker-");
   const control = new Int32Array(new SharedArrayBuffer(4));

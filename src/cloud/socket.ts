@@ -33,7 +33,7 @@ export class WorkSocket {
       if (endpoint.protocol === "https:") endpoint.protocol = "wss:";
       else if (endpoint.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(endpoint.hostname)) endpoint.protocol = "ws:";
       else return;
-      let receiving = false;
+      let receiving = 0;
       const socket = this.socket = this.connect(endpoint, {
         open: () => {
           if (socket !== this.socket) return;
@@ -61,12 +61,12 @@ export class WorkSocket {
           } else if (typeof message === "string") {
             return this.fail();
           } else if (this.independent && message.ingress.length) {
-            if (receiving || message.commands.length) return this.fail();
-            receiving = true;
+            if (receiving >= (socket.readsAhead ? 2 : 1) || message.commands.length) return this.fail();
+            receiving++;
             void receive(message.ingress).then(() => {
               if (socket !== this.socket) return;
               if (!current()) return this.close();
-              receiving = false;
+              receiving--;
               socket.send("ingress");
             }).catch(() => { if (socket === this.socket) this.fail(); });
           } else {
