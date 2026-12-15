@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { answerJob, closeJob } from "./answer.js";
 import { loadConfig } from "./config.js";
@@ -43,6 +44,47 @@ describe("closing a waiting job", () => {
     const job = createManualJob({ config, store }, { skill, payload: {}, trigger: "cli" });
     return { config, store, registry, job };
   }
+
+  it("asks for a second decision on a resumed run and never reuses the parent's choices", () => {
+    const ops = setup();
+    const first = ops.store.update(ops.job.id, { status: "succeeded", outcome: "needs_human", response: { outcome: "needs_human", summary: "First step?", options: ["Start", "Wait"] } });
+    const child = answerJob(ops, { jobId: first.id, text: "Start" }).resumeJob!;
+    expect(child.answer?.text).toBe("Start");
+    expect(isWaitingForHuman(child)).toBe(false);
+    const next = ops.store.update(child.id, { status: "succeeded", outcome: "needs_human", finished_at: new Date().toISOString(), response: { outcome: "needs_human", summary: "Which region?", options: ["West", "East"] } });
+    expect(next.question).toBeUndefined();
+    expect(next.answer).toBeUndefined();
+    expect(ops.store.listPage({ waiting: true }).jobs.map(j => j.id)).toEqual([child.id]);
+    const follow = answerJob(ops, { jobId: child.id, text: "West" }).resumeJob!;
+    expect(follow.question?.text).toBe("Which region?");
+    expect(follow.answer?.text).toBe("West");
+    expect(ops.store.require(first.id).answer?.text).toBe("Start");
+    expect(isWaitingForHuman(ops.store.require(child.id))).toBe(false);
+    expect(() => answerJob(ops, { jobId: child.id, text: "East" })).toThrow("not waiting");
+  });
+
+  it("recovers an older hidden request after restart, then respects a recorded answer", () => {
+    const ops = setup();
+    const { job, store } = ops;
+    writeFileSync(store.pathsFor(job.id).job, JSON.stringify({
+      ...job, resume_of: "parent", trigger: "resume", status: "succeeded", outcome: "needs_human",
+      created_at: "2026-01-01T00:00:01Z", finished_at: "2026-01-01T00:00:05Z",
+      answer: { text: "First", at: "2026-01-01T00:00:01Z" },
+      response: { outcome: "needs_human", summary: "Second step?" },
+    }));
+    expect(isWaitingForHuman(store.require(job.id))).toBe(true);
+    answerJob(ops, { jobId: job.id, text: "Hold", resume: "never" });
+    expect(store.require(job.id).answer?.text).toBe("Hold");
+    expect(isWaitingForHuman(store.require(job.id))).toBe(false);
+  });
+
+  it("keeps answers to questions raised during the resumed run", () => {
+    const ops = setup();
+    const time = "2099-01-01T12:00:00Z";
+    const current = ops.store.update(ops.job.id, { resume_of: "prior", status: "succeeded", outcome: "needs_human", question: { id: "q", text: "Region?", asked_at: time, answered_at: time }, answer: { text: "East", at: time } });
+    expect(current.answer?.text).toBe("East");
+    expect(isWaitingForHuman(current)).toBe(false);
+  });
 
   it("stops a needs_human job from waiting without answering or resuming it, and says so in job.updated", () => {
     const { config, store, registry, job } = setup();
