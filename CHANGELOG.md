@@ -4,6 +4,10 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.28.1 (2026-12-15)
+
+- A resumed job that asks for a new decision now waits for its own answer. The prior answer and choices stay on the original job.
+
 ## 0.28.0 (2026-12-14)
 
 - Hosted webhooks can arrive and be acknowledged while the machine uploads events or runs a command. The link negotiates this with Cloud automatically and retains HTTPS fallback.

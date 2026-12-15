@@ -301,7 +301,10 @@ export class JobStore {
     if (!isJobId(id)) return undefined;
     const file = this.pathsFor(id).job;
     if (!existsSync(file)) return undefined;
-    return readJsonFileOr<JobRecord | undefined>(file, undefined);
+    const record = readJsonFileOr<JobRecord | undefined>(file, undefined);
+    // Older servers also stored the parent turn on a finished resume.
+    if (record) separateResumeDecision(record);
+    return record;
   }
 
   require(id: string): JobRecord {
@@ -317,6 +320,7 @@ export class JobStore {
       writeFileSync(this.pathsFor(id).result, `${patch.result}\n`, { mode: 0o600 });
       next.result = truncate(patch.result, RESULT_INLINE_MAX);
     }
+    if (current.status !== next.status && isTerminal(next.status)) separateResumeDecision(next, true);
     for (const key of Object.keys(next) as (keyof JobRecord)[]) if (next[key] === undefined) delete next[key];
     writeJsonFile(this.pathsFor(id).job, next);
     return next;
@@ -479,6 +483,19 @@ export interface JobClosure {
   at: string;
   by?: string;
   reason?: string;
+}
+
+// The parent's answer is input to the runner. When the runner returns a new
+// needs_human outcome, presenting the old options or accepting that answer
+// again would resolve a different decision. Leave the original job intact.
+function separateResumeDecision(job: JobRecord, finishing = false): void {
+  if (!job.resume_of || !job.answer || job.closed || job.resolved_by || !isTerminal(job.status) || jobOutcome(job) !== "needs_human") return;
+  const at = Date.parse(job.answer.at);
+  if (!(at <= Date.parse(job.created_at))) return;
+  // For records read from disk, never discard a disposition at or after finish.
+  if (!finishing && !(job.finished_at && at < Date.parse(job.finished_at))) return;
+  delete job.answer;
+  if (job.question && Date.parse(job.question.asked_at) <= at) delete job.question;
 }
 
 /** A person's turn: the agent asked something nobody answered yet, or it finished saying a person must act and nobody answered or resumed it since. */
