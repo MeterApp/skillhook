@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { loadConfig } from "./config.js";
 import { JobStore } from "./jobs.js";
 import { silentLogger } from "./logger.js";
@@ -99,6 +99,22 @@ describe("recovery admission and fair scheduling", () => {
     try {
       expect(enqueueReplay(h, input)).toMatchObject({ duplicate: true, job: { id: legacy.id } });
       expect(enqueueReplay(h, { ...input, body: { ...input.body, raw: Buffer.from([0, 255, 127, 10]) } }).duplicate).toBe(false);
+    } finally { h.release(); await h.queue.shutdown(); }
+  });
+
+  it("does not rescan a backlog of blocked workspaces for each arrival", async () => {
+    const h = harness(4);
+    h.skill("serial", h.paths.home, true);
+    const blocker = h.job("serial", { gate: h.gate });
+    h.queue.enqueue(blocker);
+    try {
+      await h.spawned(blocker.id);
+      const queued = Array.from({ length: 20 }, (_, n) => h.job("serial", { n }));
+      const get = vi.spyOn(h.registry, "get");
+      for (const job of queued) h.queue.enqueue(job);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(h.queue.stats()).toMatchObject({ running: 1, queued: 20 });
+      expect(get).toHaveBeenCalledTimes(1);
     } finally { h.release(); await h.queue.shutdown(); }
   });
 

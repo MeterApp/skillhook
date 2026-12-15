@@ -3,6 +3,7 @@ import type { PreparedWebhook, WebhookInput } from "./webhook-preparation.js";
 
 interface Task {
   input: WebhookInput;
+  completed: Int32Array;
   resolve: (result: PreparedWebhook) => void;
   reject: (reason: Error) => void;
   timer: NodeJS.Timeout;
@@ -25,7 +26,7 @@ export class WebhookPool {
       return Promise.reject(new Error("webhook workers busy"));
     }
     return new Promise((resolve, reject) => {
-      const task: Task = { input, resolve, reject, timer: setTimeout(() => this.expire(task), this.deadlineMs) };
+      const task: Task = { input, completed: new Int32Array(new SharedArrayBuffer(4)), resolve, reject, timer: setTimeout(() => this.expire(task), this.deadlineMs) };
       this.bytes += input.body.byteLength;
       this.queue.push(task);
       this.dispatch();
@@ -57,7 +58,7 @@ export class WebhookPool {
         }
       }
       slot.task = this.queue.shift()!;
-      try { slot.worker.postMessage(slot.task.input); }
+      try { slot.worker.postMessage({ input: slot.task.input, completed: slot.task.completed }); }
       catch { this.retire(slot); }
     }
   }
@@ -70,6 +71,9 @@ export class WebhookPool {
   }
 
   private expire(task: Task): void {
+    // After a long daemon stall, a due timer may run before an already posted
+    // result. Only expire unfinished work. Worker error/exit still settles it.
+    if (Atomics.load(task.completed, 0)) return;
     const queued = this.queue.indexOf(task);
     if (queued !== -1) this.finish(this.queue.splice(queued, 1)[0]!, null);
     else for (const slot of this.slots) if (slot.task === task) { this.retire(slot); break; }

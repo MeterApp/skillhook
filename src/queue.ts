@@ -143,6 +143,7 @@ export class JobQueue extends EventEmitter {
   private picking: Promise<unknown> = Promise.resolve();
   private stopping = false;
   private dispatchPaused = false;
+  private dispatchScheduled = false;
   private lastStartedWasReplay = true;
   private watcher?: NodeJS.Timeout;
   /** Typed `job.*` events (`job.queued`, `job.started`, `job.updated`, `job.cancelled`, `job.finished`). */
@@ -159,7 +160,7 @@ export class JobQueue extends EventEmitter {
     this.queued.push(job);
     this.deps.logger.info("job queued", { job: job.id, skill: job.skill, runner: job.runner, position: this.queued.length });
     this.events.emit("job.queued", { job });
-    queueMicrotask(() => this.tick());
+    this.scheduleDispatch();
   }
 
   stats(): { running: number; queued: number; running_ids: string[] } {
@@ -280,12 +281,15 @@ export class JobQueue extends EventEmitter {
     for (const running of this.running.values()) killTree(running.child, "SIGKILL");
   }
 
-  private perSkillLimit(skillName: string): number {
-    try {
-      return this.deps.registry.get(skillName)?.config.concurrency ?? 1;
-    } catch {
-      return 1;
-    }
+  /** A burst only needs one dispatch pass. Yield to pending HTTP and worker
+   * messages before starting more runner preparation. */
+  private scheduleDispatch(): void {
+    if (this.dispatchScheduled || this.stopping || this.dispatchPaused) return;
+    this.dispatchScheduled = true;
+    setImmediate(() => {
+      this.dispatchScheduled = false;
+      this.tick();
+    });
   }
 
   private workspaceFor(job: JobRecord, loaded?: Skill): Running["workspace"] {
@@ -304,21 +308,34 @@ export class JobQueue extends EventEmitter {
   }
 
   private tick(): void {
-    if (this.stopping || this.dispatchPaused) return;
-    while (this.running.size < this.deps.config.concurrency) {
-      const eligible = this.queued.map((job, index) => ({ job, index, workspace: this.workspaceFor(job) })).filter(({ job, workspace }) => {
-        const runningForSkill = [...this.running.values()].filter((r) => r.job.skill === job.skill).length;
-        if (runningForSkill >= this.perSkillLimit(job.skill)) return false;
-        return !workspace || ![...this.running.values()].some((r) => r.workspace?.key === workspace.key && (workspace.exclusive || r.workspace.exclusive));
-      });
-      // Alternate when both classes can run: a batch cannot starve fresh work,
-      // and a continuous stream of fresh work cannot starve recovery either.
-      const preferred = eligible.find(({ job }) => (job.trigger === "replay") !== this.lastStartedWasReplay);
-      const next = preferred ?? eligible[0];
-      if (!next) break;
-      this.queued.splice(next.index, 1);
-      this.lastStartedWasReplay = next.job.trigger === "replay";
-      void this.execute(next.job, next.workspace);
+    if (this.stopping || this.dispatchPaused || this.running.size >= this.deps.config.concurrency) return;
+    // Resolve each skill at most once per turn. A saturated skill needs no
+    // workspace filesystem checks, even if many of its webhooks are queued.
+    const skills = new Map<string, Skill | undefined>();
+    const workspaces = new Map<string, Running["workspace"]>();
+    const running = [...this.running.values()];
+    const counts = new Map<string, number>();
+    for (const { job } of running) counts.set(job.skill, (counts.get(job.skill) ?? 0) + 1);
+    for (const replay of [!this.lastStartedWasReplay, this.lastStartedWasReplay]) {
+      for (const [index, job] of this.queued.entries()) {
+        if ((job.trigger === "replay") !== replay) continue;
+        if (!skills.has(job.skill)) {
+          try { skills.set(job.skill, this.deps.registry.get(job.skill)); }
+          catch { skills.set(job.skill, undefined); }
+        }
+        const skill = skills.get(job.skill);
+        const limit = skill?.config.concurrency ?? 1;
+        if ((counts.get(job.skill) ?? 0) >= limit) continue;
+        const key = job.adhoc ? job.id : JSON.stringify([job.skill, job.cwd]);
+        if (!workspaces.has(key)) workspaces.set(key, this.workspaceFor(job, job.adhoc ? undefined : skill));
+        const workspace = workspaces.get(key);
+        if (workspace && running.some((r) => r.workspace?.key === workspace.key && (workspace.exclusive || r.workspace.exclusive))) continue;
+        this.queued.splice(index, 1);
+        this.lastStartedWasReplay = replay;
+        void this.execute(job, workspace);
+        if (this.queued.length && this.running.size < this.deps.config.concurrency) this.scheduleDispatch();
+        return;
+      }
     }
   }
 
@@ -406,7 +423,7 @@ export class JobQueue extends EventEmitter {
     this.deps.logger.info("job finished", { job: job.id, skill: job.skill, status: updated.status, duration_ms: updated.duration_ms, cost_usd: updated.cost_usd, error: updated.error });
     this.emit("finished", updated);
     this.events.emit("job.finished", { job: updated });
-    queueMicrotask(() => this.tick());
+    this.scheduleDispatch();
   }
 
   private get accountStates(): AccountStateStore {

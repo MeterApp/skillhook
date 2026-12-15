@@ -4,6 +4,10 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.29.2 (2026-12-15)
+
+- Hand buffered webhook batches to the daemon before reconnecting. Keep completed verification results across main-thread stalls, and yield between job starts so bursts of queued work do not crowd out admission.
+
 ## 0.29.1 (2026-12-15)
 
 - Keep webhook pickup responsive during bursts. Read one batch ahead, scan job history asynchronously for snapshots and reports, and avoid repeated secret encoding and delivery-index writes on the hot path.
