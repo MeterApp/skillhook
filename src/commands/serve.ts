@@ -16,7 +16,7 @@ import { createCliHandlers } from "../cloud/cli-commands.js";
 import { ReadinessCache } from "../readiness.js";
 import { baseRunEnv } from "../runners/env.js";
 import { JobQueue } from "../queue.js";
-import { installStopSignals, prepareRestart } from "../lifecycle.js";
+import { automaticRestartWindow, installStopSignals, prepareRestart } from "../lifecycle.js";
 import { createLogger } from "../logger.js";
 import { Scheduler } from "../scheduler.js";
 import { clearServerState, createServer, writeServerState, type ServerControl } from "../server.js";
@@ -210,6 +210,7 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
   if (detectInstall().method !== "source") {
     let waitingFor = "";
     const restartGate = createRestartGate();
+    const restartWindow = automaticRestartWindow();
     setInterval(() => {
       void (async () => {
         const installed = installedVersion();
@@ -236,9 +237,14 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
           waitingFor = `${installed}:inconclusive`;
           return;
         }
+        // Recheck after async config validation. Only automatic restarts
+        // share this cooldown. Operator requests keep their requested wait.
+        if (!autoUpdateEnabled(config)) return;
+        const waitSeconds = restartWindow(queue.stats().running);
+        if (waitSeconds === null) return;
         if (check.ok === undefined) logger.warn("could not check the installed version against the config after repeated tries; restarting", { running: VERSION, installed, error: check.error });
         logger.info("restarting to run the newly installed version", { running: VERSION, installed });
-        control.restart({ force: false, waitSeconds: 600 });
+        control.restart({ force: false, waitSeconds });
       })();
     }, 60_000).unref();
   }

@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { loadConfig } from "./config.js";
 import { JobStore } from "./jobs.js";
-import { installStopSignals, prepareRestart, STOP_SIGNALS } from "./lifecycle.js";
+import { automaticRestartWindow, installStopSignals, prepareRestart, STOP_SIGNALS } from "./lifecycle.js";
 import { silentLogger } from "./logger.js";
 import { createAdhocJob } from "./manual.js";
 import { JobQueue } from "./queue.js";
@@ -23,6 +23,28 @@ function fixture() {
   const create = (payload: unknown) => createAdhocJob({ config, store }, { skillMd, payload }).job;
   return { paths, store, queue, gate, create };
 }
+
+describe("automatic update restart", () => {
+  it("bounds dispatch pauses throughout a long job and accepts an idle tick immediately", () => {
+    const window = automaticRestartWindow();
+    expect(window(8, 0)).toBe(30);
+    // A timer can fire just after dispatch resumed. It must not drain again.
+    expect(window(2, 30_001)).toBeNull();
+    for (let minute = 1; minute < 15; minute++) expect(window(1, minute * 60_000)).toBeNull();
+    expect(window(4, 15 * 60_000)).toBe(30);
+    expect(window(1, 16 * 60_000)).toBeNull();
+    expect(window(0, 16 * 60_000)).toBe(0);
+  });
+
+  it("checks for idle without holding back new work when a job wins the race", async () => {
+    const window = automaticRestartWindow();
+    const queue = { drain: vi.fn(async () => 1), resumeDispatch: vi.fn(), shutdown: vi.fn() };
+    expect(await prepareRestart(queue, { force: false, waitSeconds: window(0, 0)! })).toBe(false);
+    expect(queue.drain).toHaveBeenCalledWith(0);
+    expect(queue.resumeDispatch).toHaveBeenCalledOnce();
+    expect(queue.shutdown).not.toHaveBeenCalled();
+  });
+});
 
 describe("bounded restart", () => {
   it("resumes dispatch after timeout without terminating a running job or losing newly queued work", async () => {
