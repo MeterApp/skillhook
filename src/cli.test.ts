@@ -404,15 +404,18 @@ describe("cli", () => {
     expect((waiting.json().jobs as { id: string }[]).map((j) => j.id)).toContain(job.id);
     const answer = io(env);
     expect(await main(["jobs", "answer", job.id, "do B", "--by", "grace", ...dir, "--json"], answer.cli)).toBe(0);
-    const result = answer.json() as { delivered: string; resume_job_id: string; resume_job: { trigger: string; status: string; resume_of: string; resume: { session_id: string }; result: string; answer: { by: string } }; job: { resolved_by: string } };
+    const result = answer.json() as { delivered: string; resume_job_id: string; resume_job: { trigger: string; status: string; resume_of: string; resume: { session_id: string }; result: string; answer?: { by: string } }; job: { resolved_by: string; answer: { by: string } } };
     expect(result.delivered).toBe("resumed");
-    expect(result.resume_job).toMatchObject({ trigger: "resume", status: "succeeded", resume_of: job.id, resume: { session_id: job.session_id }, answer: { by: "grace" } });
+    expect(result.resume_job).toMatchObject({ trigger: "resume", status: "succeeded", resume_of: job.id, resume: { session_id: job.session_id }, outcome: "needs_human" });
+    expect(result.job.answer.by).toBe("grace");
+    expect(result.resume_job.answer).toBeUndefined();
     expect(result.resume_job.result).toContain(`resumed=${job.session_id}`);
     expect(result.job.resolved_by).toBe(result.resume_job_id);
     expect(readFileSync(path.join(paths.jobsDir, result.resume_job_id, "prompt.md"), "utf8")).toContain("<human_answer>\ndo B\n(answered by grace)\n</human_answer>");
     const gone = io();
     expect(await main(["jobs", "list", "--waiting", ...dir, "--json"], gone.cli)).toBe(0);
-    expect((gone.json().jobs as { id: string }[]).map((j) => j.id)).not.toContain(job.id);
+    // The runner returned needs_human again. Only the new decision is open.
+    expect((gone.json().jobs as { id: string }[]).map((j) => j.id)).toEqual([result.resume_job_id]);
   });
 
   it("links a repository's skillhook.yaml, lists and runs its hooks, and unlinks it", async () => {
