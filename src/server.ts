@@ -619,8 +619,7 @@ export function createServer(deps: ServerDeps): Server {
     // Queue the job before remembering its delivery. When saving the de-dupe index fails (a full disk),
     // the sender's retry must find a job that runs, not one written to disk but never queued (RA-021).
     queue.enqueue(job);
-    rememberJobDelivery(args.skill.name, args.deliveryId, job.id);
-    rememberJobDelivery(args.skill.name, args.ingressKey, job.id, 72 * 60 * 60);
+    rememberJobDelivery(args.skill.name, args.deliveryId, args.ingressKey, job.id);
     return job;
   }
 
@@ -629,10 +628,12 @@ export function createServer(deps: ServerDeps): Server {
    * (ENOSPC) must not fail the request: the in-memory index is updated before the write, so a retry
    * reaching this process is still answered as a duplicate of the queued job.
    */
-  function rememberJobDelivery(skillName: string, key: string | undefined, jobId: string, retentionSeconds?: number): void {
-    if (!key) return;
+  function rememberJobDelivery(skillName: string, key: string | undefined, ingress: string | undefined, jobId: string): void {
     try {
-      store.rememberDelivery(skillName, key, jobId, Date.now(), retentionSeconds);
+      store.rememberDeliveries(skillName, [
+        ...(key ? [{ deliveryId: key }] : []),
+        ...(ingress ? [{ deliveryId: ingress, retentionSeconds: 72 * 60 * 60 }] : []),
+      ], jobId);
     } catch (error) {
       logger.warn("could not save the delivery de-dupe index; the job is queued", { skill: skillName, job: jobId, error: errorMessage(error) });
     }

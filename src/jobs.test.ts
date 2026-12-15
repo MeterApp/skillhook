@@ -146,6 +146,24 @@ describe("JobStore", () => {
     expect(restarted.seenDelivery("a", "ingress:one", start + 73 * 60 * 60 * 1000)).toBeUndefined();
   });
 
+  it("reads recent jobs asynchronously with the same order, bounds and time window as list", async () => {
+    const s = store();
+    for (let i = 0; i < 18; i++) s.create({ id: `20260928T1200${String(i).padStart(2, "0")}Z-aaaaaa`, skill: "a", trigger: "webhook", runner: "shell",
+      source: { ip: "", method: "POST", path: "", content_type: null }, event: event("a", {}) });
+    for (const query of [{ limit: 1 }, { limit: 12 }, { limit: 30, since: "2026-09-28T12:00:07.600Z" }]) {
+      expect(await s.recent(query)).toEqual(s.list(query));
+    }
+  });
+
+  it("persists both delivery ids with independent lifetimes", () => {
+    const s = store();
+    s.rememberDeliveries("a", [{ deliveryId: "provider" }, { deliveryId: "ingress:test", retentionSeconds: 259200 }], "job", 1000);
+    const next = new JobStore(s.jobsDir, { maxJobs: 50, dedupeWindowSeconds: 60 });
+    expect(next.seenDelivery("a", "provider", 2000)).toBe("job");
+    expect(next.seenDelivery("a", "provider", 80000)).toBeUndefined();
+    expect(next.seenDelivery("a", "ingress:test", 80000)).toBe("job");
+  });
+
   it("coalesces daemon pruning and protects an unfinished resume without scanning retained job records", async () => {
     const s = store(100);
     const make = (n: number, resume_of?: string) => s.create({

@@ -58,7 +58,7 @@ export interface CommandDeps {
   logger: Logger;
   policy: () => CloudPolicy;
   ledger: CommandLedger;
-  snapshot: () => Snapshot;
+  snapshot: () => Snapshot | Promise<Snapshot>;
   /** Whether payload bodies may leave the machine (`cloud.upload_payloads` and the cloud's hint). */
   uploadPayloads: () => boolean;
   uploadArtifacts: () => boolean;
@@ -103,7 +103,7 @@ const readHandlers: Partial<Record<CommandType, CommandHandler>> = {
     const { report, cached } = await deps.health.get({ deep: args.deep ?? true, refresh: args.refresh, network: false });
     return { result: { ...report, cached } };
   },
-  "snapshot.get": (_a, _c, deps) => ({ result: deps.snapshot() }),
+  "snapshot.get": async (_a, _c, deps) => ({ result: await deps.snapshot() }),
   "runners.get": async (args: Args<{ refresh?: boolean }>, _c, deps) => {
     if (!deps.readiness) throw new CommandError("unavailable", "this server has no readiness checks");
     return { result: { runners: await deps.readiness.all({ refresh: args.refresh }), default_runner: deps.config.defaults.runner } };

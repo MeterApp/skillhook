@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import type { RunnerName } from "./config.js";
 import { idToDate, isJobId, newJobId } from "./ids.js";
@@ -372,6 +373,38 @@ export class JobStore {
       .reverse();
   }
 
+  /** Periodic reports can read thousands of files. Keep those reads off
+   * the HTTP loop, with a bounded number in flight and newest-first order. */
+  async *scanRecent(since?: string): AsyncGenerator<JobRecord> {
+    const cutoff = wholeSecond(since);
+    const ids = (await readdir(this.jobsDir)).filter(isJobId).sort().reverse();
+    for (let offset = 0; offset < ids.length; offset += 8) {
+      const batch = ids.slice(offset, offset + 8);
+      if (cutoff !== undefined && (idToDate(batch[0]!)?.getTime() ?? Infinity) < cutoff) break;
+      const records = await Promise.all(batch.map(async (id) => {
+        if (cutoff !== undefined && (idToDate(id)?.getTime() ?? Infinity) < cutoff) return;
+        try {
+          const record = JSON.parse(await readFile(this.pathsFor(id).job, "utf8")) as JobRecord;
+          separateResumeDecision(record);
+          return record;
+        } catch {
+          // A record pruned while the scan was running is absent, as in get().
+          return undefined;
+        }
+      }));
+      for (const record of records) if (record) yield record;
+    }
+  }
+
+  async recent(filter: { since?: string; limit: number }): Promise<JobRecord[]> {
+    const jobs: JobRecord[] = [];
+    for await (const job of this.scanRecent(filter.since)) {
+      jobs.push(job);
+      if (jobs.length >= filter.limit) break;
+    }
+    return jobs;
+  }
+
   list(filter: JobFilter = {}): JobRecord[] {
     return this.listPage(filter).jobs;
   }
@@ -464,10 +497,19 @@ export class JobStore {
   }
 
   rememberDelivery(skill: string, deliveryId: string, jobId: string, now = Date.now(), retentionSeconds?: number): void {
+    this.rememberDeliveries(skill, [{ deliveryId, retentionSeconds }], jobId, now);
+  }
+
+  /** The provider and hosted ids belong to one admission. Persist both in one
+   * atomic index replacement instead of rewriting the full index twice. */
+  rememberDeliveries(skill: string, keys: { deliveryId: string; retentionSeconds?: number }[], jobId: string, now = Date.now()): void {
+    if (!keys.length) return;
     const index = this.loadDeliveries();
     const cutoff = now - this.options.dedupeWindowSeconds * 1000;
     for (const [key, entry] of Object.entries(index)) if (entry.expires_at !== undefined ? entry.expires_at < now : entry.at < cutoff) delete index[key];
-    index[`${skill}::${deliveryId}`] = { job: jobId, at: now, ...(retentionSeconds === undefined ? {} : { expires_at: now + retentionSeconds * 1000 }) };
+    for (const { deliveryId, retentionSeconds } of keys) {
+      index[`${skill}::${deliveryId}`] = { job: jobId, at: now, ...(retentionSeconds === undefined ? {} : { expires_at: now + retentionSeconds * 1000 }) };
+    }
     this.saveDeliveries();
   }
 

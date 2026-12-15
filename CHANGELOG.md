@@ -4,6 +4,10 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.29.1 (2026-12-15)
+
+- Keep webhook pickup responsive during bursts. Read one batch ahead, scan job history asynchronously for snapshots and reports, and avoid repeated secret encoding and delivery-index writes on the hot path.
+
 - Automatic updates on a busy machine now pause dispatch for at most 30 seconds every 15 minutes. An idle check can restart immediately. Manual restart settings are unchanged.
 
 ## 0.29.0 (2026-12-15)

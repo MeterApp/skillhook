@@ -9,7 +9,7 @@ import type { ReadinessCache } from "../readiness.js";
 import type { SkillRegistry } from "../registry.js";
 import type { ScheduleStatus } from "../scheduler.js";
 import { skillSummary, type ServerState } from "../server.js";
-import { collectStats, parseSince } from "../stats.js";
+import { computeStats, parseSince } from "../stats.js";
 import type { ManagedSkills } from "./managed.js";
 import { scrubSecrets, scrubValues } from "./redact.js";
 import { projectName } from "../follow-up.js";
@@ -33,18 +33,21 @@ export interface SnapshotDeps {
   managed?: Pick<ManagedSkills, "status">;
 }
 
-export function buildSnapshot(deps: SnapshotDeps): Snapshot {
+export async function buildSnapshot(deps: SnapshotDeps): Promise<Snapshot> {
+  let stats: Record<string, unknown> | undefined;
+  try {
+    const query = { since: parseSince("24h"), limit: 2000 };
+    const jobs = await deps.store.recent(query);
+    const deliveries = deps.deliveryLog?.list(query).deliveries ?? [];
+    stats = computeStats({ jobs, deliveries, since: query.since }) as unknown as Record<string, unknown>;
+  } catch {
+    stats = undefined;
+  }
   const secrets = deps.secrets();
   const loaded = deps.registry.list();
   const state = deps.serverState?.();
   const health = deps.health?.last();
   const readiness = deps.readiness ? RUNNER_NAMES.map((runner) => deps.readiness?.last(runner)).filter((r): r is NonNullable<typeof r> => Boolean(r)) : [];
-  let stats: Record<string, unknown> | undefined;
-  try {
-    stats = collectStats(deps.store, deps.deliveryLog, { since: parseSince("24h"), limit: 2000 }) as unknown as Record<string, unknown>;
-  } catch {
-    stats = undefined;
-  }
   const snapshot: Snapshot = {
     ...(state ? { server: { started_at: state.started_at, version: state.version, host: state.host, port: state.port, ...(state.public_url ? { public_url: state.public_url } : {}) } } : {}),
     skills: loaded.skills.map((skill) => skillSummary(skill, deps.config, secrets) as Snapshot["skills"][number]),
