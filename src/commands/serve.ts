@@ -1,3 +1,4 @@
+import { WebhookPool } from "../webhook-pool.js";
 import { AccountWatch } from "../account-watch.js";
 import { createControlHandlers } from "../cloud/control.js";
 import { CloudLink } from "../cloud/link.js";
@@ -132,8 +133,12 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
     },
     restart: (options) => void stop("restart", options),
   };
-  const server = createServer({ config, paths: ctx.paths, store, queue, registry, secrets, logger, sentry, events, deliveryLog, health, readiness, configRef, control, cloud: () => link?.status(), schedules: () => scheduler.status(), scheduleControl: scheduler });
+  // Source runs under tsx have no compiled worker entry. Published installs
+  // always include it alongside the server.
+  const webhooks = import.meta.url.endsWith(".js") ? new WebhookPool() : undefined;
+  const server = createServer({ webhooks, config, paths: ctx.paths, store, queue, registry, secrets, logger, sentry, events, deliveryLog, health, readiness, configRef, control, cloud: () => link?.status(), schedules: () => scheduler.status(), scheduleControl: scheduler });
 
+  server.once("close", () => webhooks?.close());
   const loaded = registry.list();
   for (const error of loaded.errors) logger.error("skill failed to load", { skill: error.name, error: error.error });
   for (const project of loaded.projects) if (!project.error) logger.info("project linked", { dir: project.dir, file: project.file, hooks: project.hooks.map((h) => h.name) });
@@ -150,6 +155,7 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
   }
   if (!current[ADMIN_TOKEN_ENV]) logger.warn("admin token not set; admin endpoints are only reachable from localhost", { env: ADMIN_TOKEN_ENV });
 
+  store.deferPruning((error) => logger.warn("job retention failed", { error: errorMessage(error) }));
   const recovered = store.recoverOnStartup();
   if (recovered.interrupted.length) logger.warn("marked jobs interrupted from a previous run", { jobs: recovered.interrupted.map((j) => j.id) });
   for (const job of recovered.queued) queue.enqueue(job);
@@ -169,7 +175,7 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
   // The cloud link idles until `skillhook cloud connect` enabled it (docs/cloud.md); it re-reads the config every few seconds.
   const fileSecrets = () => readEnvFile(ctx.paths.envFile);
   const cloudControl = { ...createControlHandlers({ paths: ctx.paths, config, configRef, secrets, fileSecrets, registry, store, deliveryLog, queue, events, logger, serverControl: control, scheduler, managed }), ...createCliHandlers(clis, fileSecrets) };
-  link = new CloudLink({ paths: ctx.paths, config, secrets, fileSecrets, events, logger, registry, store, deliveryLog, schedules: () => scheduler.status(), health, readiness, serverState: () => state, localBaseUrl: () => localBaseUrl({ host, port: boundPort }), env: ctx.io.env, queueStats: () => queue.stats(), runningJobs: () => queue.stats().running_ids, control: cloudControl, managed });
+  link = new CloudLink({ threadedWebhooks: !!webhooks, paths: ctx.paths, config, secrets, fileSecrets, events, logger, registry, store, deliveryLog, schedules: () => scheduler.status(), health, readiness, serverState: () => state, localBaseUrl: () => localBaseUrl({ host, port: boundPort }), env: ctx.io.env, queueStats: () => queue.stats(), runningJobs: () => queue.stats().running_ids, control: cloudControl, managed });
   link.start();
   // The scheduler starts after the cloud link subscribed: its first tick reports the slots missed while the server was
   // down (schedule.fired caught_up, schedule.skipped), and an event published before the link listens never reaches the cloud.

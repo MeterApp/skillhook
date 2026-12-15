@@ -1,7 +1,7 @@
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { closeSync, existsSync, openSync, readSync, statSync, unlinkSync } from "node:fs";
 import path from "node:path";
-import { parseAuthorizationScheme, safeEqual, verifyRequest, type InboundRequest } from "./auth.js";
+import { parseAuthorizationScheme, safeEqual } from "./auth.js";
 import { ConfigError, configExists, HOT_CONFIG_KEYS, RESTART_CONFIG_KEYS, updateConfig, type Config, type ConfigRef } from "./config.js";
 import { DELIVERY_OUTCOMES, readDeliveryBody, type DeliveryLog, type DeliveryOutcome } from "./delivery-log.js";
 import { collectAccounts } from "./account-report.js";
@@ -17,14 +17,14 @@ import type { ReadinessCache } from "./readiness.js";
 import { readServiceLog, serviceStatus as readServiceStatus, type ServiceStatus } from "./service.js";
 import { applyUpdate, type ApplyUpdateResult } from "./update.js";
 import { FAILURE_KINDS, type FailureKind } from "./runners/failure.js";
-import { describeCondition, evaluateConditions } from "./filters.js";
+import { describeCondition } from "./filters.js";
 import { newJobId } from "./ids.js";
 import { AnswerError, answerJob, closeJob, type AnswerJobResult } from "./answer.js";
 import { createPromptJob, followUpJob, PromptError, type FollowUpResult } from "./follow-up.js";
 import { isTerminal, isWaitingForHuman, JOB_ARTIFACTS, JOB_STATUSES, type JobArtifact, type JobRecord, type JobStatus, type JobStore } from "./jobs.js";
 import type { Logger } from "./logger.js";
 import { createAdhocJob, createManualJob } from "./manual.js";
-import { deliveryFingerprint, parseBody, redactHeaders, TRIGGERS, type BodyKind, type Trigger, type WebhookEvent } from "./payload.js";
+import { parseBody, redactHeaders, TRIGGERS, type BodyKind, type Trigger, type WebhookEvent } from "./payload.js";
 import { readProgress } from "./progress.js";
 import { collectStats, parseSince } from "./stats.js";
 import { enqueueReplay, planReplay, ReplayError, replayOfFor, type ReplayPlan } from "./replay.js";
@@ -37,13 +37,17 @@ import type { SkillRegistry } from "./registry.js";
 import { nextRun } from "./schedule.js";
 import { ScheduleControlError, type Scheduler, type ScheduleStatus } from "./scheduler.js";
 import { describeAuth, SkillError, type Skill } from "./skills.js";
-import { errorMessage, getPath, isPlainObject, isValidSkillName, nowIso, writeJsonFile } from "./util.js";
+import { errorMessage, isPlainObject, isValidSkillName, nowIso, writeJsonFile } from "./util.js";
+import { prepareWebhook, type WebhookInput } from "./webhook-preparation.js";
+import type { WebhookPool } from "./webhook-pool.js";
 import { VERSION } from "./version.js";
 import type { DaemonSentry } from "./sentry.js";
 import type { Paths } from "./paths.js";
 import type { RunnerName } from "./config.js";
 
 export interface ServerDeps {
+  /** The daemon runs authentication, decoding, filters and fingerprints off-thread. */
+  webhooks?: Pick<WebhookPool, "prepare">;
   config: Config;
   paths: Paths;
   store: JobStore;
@@ -473,8 +477,13 @@ export function createServer(deps: ServerDeps): Server {
     const skill = loadWebhookSkill(skillName);
     const rawBody = await readBody(req, config.max_body_bytes);
     draft.rawBody = rawBody;
-    const inbound: InboundRequest = { headers, rawBody, query: url.searchParams, ip };
-    const verdict = verifyRequest(skill.auth, deps.secrets(), inbound);
+    const auth = skill.auth;
+    const secret = auth.type === "none" ? undefined : deps.secrets()[auth.secret_env];
+    const input: WebhookInput = { auth, secret, headers, body: rawBody, ip, search: url.search,
+      when: skill.config.when, dedupe: skill.config.dedupe, inFlight: skill.config.dedupe?.in_flight ?? config.jobs.dedupe_in_flight };
+    const verdict = deps.webhooks ? await deps.webhooks.prepare(input).catch(() => {
+      throw new HttpError(503, "webhook_busy", "webhook processing is busy; retry");
+    }) : prepareWebhook(input);
     if (!verdict.ok) {
       if (verdict.status === 503) {
         logger.error("skill secret missing", { skill: skill.name, reason: verdict.reason });
@@ -491,25 +500,25 @@ export function createServer(deps: ServerDeps): Server {
     }
     if (skill.auth.type === "none") logger.warn("unauthenticated skill triggered", { skill: skill.name, ip });
 
-    const { payload, kind } = parseBody(headers["content-type"], rawBody);
+    // Policy and credentials can change while the worker runs. A retry must
+    // authenticate again before any stateful dedupe decision or job creation.
+    if (deps.webhooks && (webhookPolicy(loadWebhookSkill(skillName)) !== webhookPolicy(skill) ||
+        (auth.type !== "none" && !safeEqual(deps.secrets()[auth.secret_env] ?? "", secret ?? "")))) {
+      throw new HttpError(503, "webhook_changed", "webhook configuration changed; retry");
+    }
+    const { payload, kind, deliveryId, fingerprint } = verdict;
     draft.body_kind = kind;
-    if (skill.auth.type === "slack" && isPlainObject(payload) && payload.type === "url_verification" && typeof payload.challenge === "string") {
+    if (verdict.challenge !== undefined) {
       record("challenge", 200, { code: "challenge" });
-      return send(res, 200, { challenge: payload.challenge });
+      return send(res, 200, { challenge: verdict.challenge });
     }
 
-    let deliveryId = verdict.deliveryId;
     const ingressKey = draft.ingress_id ? `ingress:${draft.ingress_id}` : undefined;
     // Cloud can redeliver for 72 hours, independently of the shorter configured
     // provider dedupe window. Remember its trusted ID before acknowledging.
     const rememberIngress = (jobId: string) => {
       if (ingressKey) store.rememberDelivery(skill.name, ingressKey, jobId, Date.now(), 72 * 60 * 60);
     };
-    if (skill.config.dedupe?.header) deliveryId = headers[skill.config.dedupe.header.toLowerCase()] ?? deliveryId;
-    if (skill.config.dedupe?.path) {
-      const fromPayload = getPath(payload, skill.config.dedupe.path);
-      if (fromPayload !== undefined && fromPayload !== null) deliveryId = String(fromPayload);
-    }
     if (ingressKey || deliveryId) {
       const existing = (ingressKey ? store.seenDelivery(skill.name, ingressKey) : undefined) ?? (deliveryId ? store.seenDelivery(skill.name, deliveryId) : undefined);
       if (existing) {
@@ -521,17 +530,15 @@ export function createServer(deps: ServerDeps): Server {
     }
 
     const query = draft.query;
-    const filter = evaluateConditions(skill.config.when, { payload, headers, query });
-    if (!filter.ok) {
-      const reason = `${describeCondition(filter.condition)}: ${filter.reason}`;
-      logger.info("delivery skipped by filter", { skill: skill.name, condition: describeCondition(filter.condition), reason: filter.reason });
+    if (verdict.skip) {
+      const reason = `${verdict.skip.condition}: ${verdict.skip.reason}`;
+      logger.info("delivery skipped by filter", { skill: skill.name, ...verdict.skip });
       record("skipped", 200, { code: "skipped", reason, delivery_id: deliveryId });
       return send(res, 200, { ok: true, skipped: true, reason });
     }
 
-    const wait = parseWait(url, headers, config.max_wait_seconds);
+    const wait = ingressKey ? 0 : parseWait(url, headers, config.max_wait_seconds);
     // Same skill, same payload and query, still queued or running: point the sender at that job instead of running it twice.
-    const fingerprint = (skill.config.dedupe?.in_flight ?? config.jobs.dedupe_in_flight) ? deliveryFingerprint({ kind, payload, rawBody, query }) : undefined;
     if (fingerprint) {
       const inFlight = queue.findInFlight(skill.name, fingerprint);
       if (inFlight) {
