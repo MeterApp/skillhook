@@ -1,13 +1,17 @@
 // Optional outbound transport. Only the configured cloud can offer a ticket, and the
 // ticket never chooses a destination. HTTPS remains the source of all upload acks.
 import { randomInt } from "node:crypto";
-import { LIMITS, PROTOCOL_VERSION, SyncResponseSchema, type SyncResponse } from "./protocol.js";
+import type { SyncResponse } from "./protocol.js";
+import { directDriver, type Driver } from "./socket-driver.js";
 
 export const INGRESS_HEADER = "x-skillhook-ingress";
 export const SOCKET_HEADER = "x-skillhook-socket";
 
 export class WorkSocket {
-  private socket?: WebSocket;
+  constructor(private readonly connect = directDriver) {}
+
+  readonly epoch = new Int32Array(new SharedArrayBuffer(4));
+  private socket?: Driver;
   private ready = false;
   private independent = false;
   private timer?: NodeJS.Timeout;
@@ -30,60 +34,49 @@ export class WorkSocket {
       else if (endpoint.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(endpoint.hostname)) endpoint.protocol = "ws:";
       else return;
       let receiving = false;
-      const socket = this.socket = new WebSocket(endpoint);
-      this.watchdog(5_000);
-      socket.onopen = () => {
-        if (socket !== this.socket) return;
-        if (!current()) return this.close();
-        socket.send(ticket);
-      };
-      socket.onerror = () => { if (socket === this.socket) this.fail(); };
-      socket.onclose = (event) => {
-        if (socket !== this.socket) return;
-        if (event.code === 1000 && this.ready) this.close();
-        else this.fail();
-      };
-      socket.onmessage = (event) => {
-        if (socket !== this.socket) return;
-        if (!current()) return this.close();
-        const message: unknown = event.data;
-        if (typeof message !== "string" || Buffer.byteLength(message) > LIMITS.max_sync_bytes) return this.fail();
-        if (!this.ready) {
-          if (message !== "ready" && message !== "ready+ingress") return this.fail();
-          this.independent = message === "ready+ingress";
-          this.ready = true;
-          if (this.pending) socket.send("pull");
-        } else if (message === "ping") {
-          socket.send("pong");
-          this.failures = 0;
-        } else if (message === "cancelled" && this.cancelling && this.pending) {
-          this.pending();
-        } else {
-          try {
-            const work = SyncResponseSchema.parse(JSON.parse(message));
-            if (work.protocol_version !== PROTOCOL_VERSION || work.min_protocol_version > PROTOCOL_VERSION ||
-                work.ack.events_through || work.ack.command_results.length || work.rotate || work.notice || work.hints || work.next_poll_ms) return this.fail();
-            if (this.independent && work.ingress.length) {
-              // An ingress frame never consumes the idle command pull. Allow one
-              // batch at a time, even while HTTPS or a command is still running.
-              if (receiving || work.commands.length) return this.fail();
-              receiving = true;
-              void receive(work.ingress).then(() => {
-                if (socket !== this.socket) return;
-                if (!current()) return this.close();
-                receiving = false;
-                socket.send("ingress");
-              }).catch(() => { if (socket === this.socket) this.fail(); });
-            } else {
-              if (!this.pending) return this.fail();
-              this.pending(work);
-            }
-          } catch {
+      const socket = this.socket = this.connect(endpoint, {
+        open: () => {
+          if (socket !== this.socket) return;
+          if (!current()) return this.close();
+          socket.send(ticket);
+        },
+        error: () => { if (socket === this.socket) this.fail(); },
+        close: (code) => {
+          if (socket !== this.socket) return;
+          if (code === 1000 && this.ready) this.close();
+          else this.fail();
+        },
+        frame: (message) => {
+          if (socket !== this.socket) return;
+          if (!current()) return this.close();
+          if (!this.ready) {
+            if (message !== "ready" && message !== "ready+ingress") return this.fail();
+            this.independent = message === "ready+ingress";
+            this.ready = true;
+            if (this.pending) socket.send("pull");
+          } else if (message === "ping") {
+            this.failures = 0;
+          } else if (message === "cancelled" && this.cancelling && this.pending) {
+            this.pending();
+          } else if (typeof message === "string") {
             return this.fail();
+          } else if (this.independent && message.ingress.length) {
+            if (receiving || message.commands.length) return this.fail();
+            receiving = true;
+            void receive(message.ingress).then(() => {
+              if (socket !== this.socket) return;
+              if (!current()) return this.close();
+              receiving = false;
+              socket.send("ingress");
+            }).catch(() => { if (socket === this.socket) this.fail(); });
+          } else {
+            if (!this.pending) return this.fail();
+            this.pending(message);
           }
-        }
-        this.watchdog(35_000);
-      };
+          this.watchdog(35_000);
+        },
+      });
+      this.watchdog(5_000);
     } catch {
       this.fail();
     }
@@ -129,6 +122,7 @@ export class WorkSocket {
   }
 
   close(): void {
+    Atomics.add(this.epoch, 0, 1);
     const previous = this.socket;
     this.socket = undefined;
     this.ready = false;

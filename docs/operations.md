@@ -146,7 +146,14 @@ Lifecycle: `queued` → `running` → one of `succeeded`, `failed`, `timed_out`,
 
 All files are mode 600. Job ids are `YYYYMMDDTHHMMSSZ-<6 random chars>` (UTC), so `ls jobs/` sorts chronologically.
 
-Retention: after each new job the store deletes the oldest finished jobs beyond `jobs.max_jobs` (1000); `skillhook jobs prune [--keep N]` does the same on demand. Running and queued jobs, unanswered questions, and unresolved `needs_human` jobs are never pruned. These protected jobs may keep the directory above the limit. Answered parents of queued or running resumes remain protected until those resumes finish; other answered jobs become eligible for pruning again. Delivery ids expire after `jobs.dedupe_window_seconds` (86400). On a machine paired with [Skillhook Cloud](https://skillhook.dev/?ref=skillhook-docs) every job and delivery record has already gone to the cloud, where it outlives this machine's retention (webhook bodies for as long as the organisation's plan keeps them, https://skillhook.dev/pricing?ref=skillhook-docs; the history and its replay: https://skillhook.dev/docs/deliveries?ref=skillhook-docs).
+Installed servers use up to two dedicated workers for webhook verification, parsing, filters and fingerprints.
+They receive the individual verification secret and no process environment. At most 64 requests can wait.
+The pool budgets 64 MiB of request bodies, allowing a larger configured body alone. A full pool or a five-second
+worker deadline returns a retryable 503. The server rechecks the policy and secret before committing a job.
+Deduplication and enqueueing remain together on the server thread. Source runs under tsx use the same logic inline.
+
+Retention: the daemon coalesces cleanup after admission. It tracks active resume parents from startup so a webhook
+does not read every retained job. The store deletes the oldest finished jobs beyond `jobs.max_jobs` (1000); `skillhook jobs prune [--keep N]` does the same on demand. Running and queued jobs, unanswered questions, and unresolved `needs_human` jobs are never pruned. These protected jobs may keep the directory above the limit. Answered parents of queued or running resumes remain protected until those resumes finish; other answered jobs become eligible for pruning again. Delivery ids expire after `jobs.dedupe_window_seconds` (86400). On a machine paired with [Skillhook Cloud](https://skillhook.dev/?ref=skillhook-docs) every job and delivery record has already gone to the cloud, where it outlives this machine's retention (webhook bodies for as long as the organisation's plan keeps them, https://skillhook.dev/pricing?ref=skillhook-docs; the history and its replay: https://skillhook.dev/docs/deliveries?ref=skillhook-docs).
 
 ```bash
 skillhook jobs list [--skill NAME] [--status queued|running|succeeded|failed|timed_out|cancelled|interrupted] [--limit N]

@@ -4,6 +4,10 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.29.0 (2026-12-15)
+
+- Installed servers process webhook signatures, bodies, filters and fingerprints in bounded workers. Hosted webhook connections and delivery receipts run off the job loop, and job retention runs after admission.
+
 ## 0.28.1 (2026-12-15)
 
 - A resumed job that asks for a new decision now waits for its own answer. The prior answer and choices stay on the original job.

@@ -23,13 +23,14 @@ import { errorMessage, nowIso } from "../util.js";
 import { CommandError, createCommandDispatcher, type CommandDeps, type CommandDispatcher, type CommandHandler } from "./commands.js";
 import { CLOUD_TOKEN_ENV, cloudDisabledByEnv, isSecureCloudUrl, resolveCloudUrl, type CloudPolicy } from "./config.js";
 import { CloudHttpError, cloudRequest } from "./http.js";
-import { processIngressItem } from "./ingress.js";
+import { IngressIO, IngressThread } from "./ingress-io.js";
 import type { ManagedSkills } from "./managed.js";
-import { CommandLedger, IngressLedger, Outbox } from "./outbox.js";
+import { CommandLedger, Outbox } from "./outbox.js";
 import { machineInfo } from "./pair.js";
 import { LIMITS, PROTOCOL_VERSION, SyncResponseSchema, type CloudEventType, type CommandType, type EventEnvelope, type Hints, type LinkReason, type LinkState, type LinkStatus, type SyncRequest, type SyncResponse } from "./protocol.js";
 import { accountStateForUpload, capText, readinessForUpload, redactUpload, scrubSecrets, scrubValues } from "./redact.js";
 import { INGRESS_HEADER, SOCKET_HEADER, WorkSocket } from "./socket.js";
+import { threadedDriver } from "./socket-driver.js";
 import { buildSnapshot } from "./snapshot.js";
 
 export interface CloudLinkDeps {
@@ -58,6 +59,8 @@ export interface CloudLinkDeps {
   /** The queue's numbers for the status line. */
   queueStats?: () => { running: number; queued: number };
   runningJobs?: () => string[];
+  /** Compiled daemon has isolated network and admission workers. */
+  threadedWebhooks?: boolean;
   /** For tests: shorter waits. */
   timing?: Partial<LinkTiming>;
 }
@@ -110,6 +113,7 @@ export interface LinkStatusView extends LinkStatus {
   syncs: number;
   transport?: "websocket" | "https";
   independent_ingress?: boolean;
+  webhook_workers?: boolean;
   ingress_urls: Record<string, string>;
   events_seq: number;
 }
@@ -142,7 +146,7 @@ export class CloudLink {
   private running = false;
   private readonly outbox: Outbox;
   private readonly commandLedger: CommandLedger;
-  private readonly ingressLedger: IngressLedger;
+  private readonly ingress: IngressIO | IngressThread;
   private readonly dispatcher: CommandDispatcher;
   private readonly timing: LinkTiming;
   private unsubscribe?: () => void;
@@ -171,9 +175,8 @@ export class CloudLink {
   private lastError: string | null = null;
   private connectedSince: string | null = null;
   private syncs = 0;
-  private readonly socket = new WorkSocket();
+  private readonly socket: WorkSocket;
   private ingressTail = Promise.resolve();
-  private sendingReceipts = false;
   private socketCurrent?: () => boolean;
   private heartbeatAt = 0;
   private refreshSocket = false;
@@ -181,10 +184,13 @@ export class CloudLink {
   private loopDone?: Promise<void>;
 
   constructor(private readonly deps: CloudLinkDeps) {
+    this.socket = new WorkSocket(deps.threadedWebhooks ? threadedDriver : undefined);
     this.timing = { ...DEFAULT_TIMING, ...deps.timing };
     this.outbox = new Outbox(deps.paths.jobsDir, () => ({ maxEvents: deps.config.cloud.outbox_max_events }));
     this.commandLedger = new CommandLedger(deps.paths.jobsDir);
-    this.ingressLedger = new IngressLedger(deps.paths.jobsDir);
+    const receiptFailed = () => { this.socket.fail(); this.wake(); };
+    this.ingress = deps.threadedWebhooks ? new IngressThread(deps.paths.jobsDir, receiptFailed)
+      : new IngressIO(deps.paths.jobsDir, deps.logger, receiptFailed, deps.fetchImpl);
     const commandDeps: CommandDeps = {
       paths: deps.paths,
       config: deps.config,
@@ -232,6 +238,7 @@ export class CloudLink {
       connected_since: this.connectedSince,
       syncs: this.syncs,
       independent_ingress: this.socket.independentIngress,
+      webhook_workers: !!this.deps.threadedWebhooks,
       ...(this.state === "connected" || this.state === "degraded" ? { transport: this.socket.connected ? "websocket" as const : "https" as const } : {}),
       ingress_urls: this.hints.ingress_urls ?? {},
       events_seq: this.outbox.seq(),
@@ -243,7 +250,10 @@ export class CloudLink {
     this.running = true;
     this.unsubscribe = this.deps.events.onAny((event) => {
       // A config change may have enabled, disabled or re-pointed the link: look again now rather than at the next tick.
-      if (event.type === "config.changed") this.wake();
+      if (event.type === "config.changed") {
+        if (this.socket.active && !this.socketCurrent?.()) this.socket.close();
+        this.wake();
+      }
       if (loginNews(event)) {
         this.healthDue = true;
         this.wake();
@@ -276,6 +286,7 @@ export class CloudLink {
         /* best effort */
       }
     }
+    if (this.ingress instanceof IngressThread) this.ingress.close();
     this.setState("disconnected");
   }
 
@@ -703,12 +714,14 @@ export class CloudLink {
         })
         .catch((error: unknown) => this.deps.logger.warn("health report for the cloud failed", { error: errorMessage(error) }));
     }
+    // Read receipts before sampling the live outbox. A wake during this
+    // asynchronous read must be part of the request about to go out.
+    const independent = this.socket.independentIngress;
+    const ingressAcks = independent ? [] : await this.ingress.run({ type: "pending" });
+    if (options.wait && (!this.running || !this.deps.config.cloud.enabled || cloudDisabledByEnv(this.env()) || this.deps.config.cloud.machine_id !== machineId ||
+        resolveCloudUrl(this.env(), this.deps.config.cloud) !== url || !safeEqual(this.deps.secrets()[CLOUD_TOKEN_ENV] ?? "", token))) return 0;
     const events = this.outbox.pending(Math.min(this.maxBatch, this.hints.max_batch_events ?? LIMITS.max_events_per_sync), LIMITS.max_sync_bytes - 512 * 1024);
     const commandResults = this.commandLedger.pendingResults(LIMITS.max_command_results);
-    // The receipt writer owns the ledger while independent delivery is active.
-    // Ordinary sync resumes pending receipts on fallback, shutdown or restart.
-    const independent = this.socket.independentIngress;
-    const ingressAcks = independent ? [] : this.ingressLedger.pendingAcks(LIMITS.max_ingress_items * 5);
     const commandsReceived = this.receivedCommands;
     // Watched output rides along; it is not kept if this request fails.
     const transient = this.transient.splice(0, Math.max(0, Math.min(this.maxBatch, LIMITS.max_events_per_sync) - events.length));
@@ -781,7 +794,7 @@ export class CloudLink {
     if (response.ack.events_through > 0) this.outbox.ack(response.ack.events_through);
     this.commandLedger.ackResults(response.ack.command_results);
     for (const id of response.ack.command_results) this.runAfterAck(id);
-    this.ingressLedger.acksSent(ingressAcks.map((a) => a.id));
+    if (ingressAcks.length) await this.ingress.run({ type: "sent", ids: ingressAcks.map((a) => a.id) });
     if (response.hints) this.hints = { ...this.hints, ...response.hints };
     if (response.notice) this.deps.logger.warn("notice from the cloud", { notice: response.notice });
     if (response.rotate) {
@@ -801,7 +814,7 @@ export class CloudLink {
     const sentAcks = new Set(ingressAcks.map((a) => a.id));
     const moreEvents = this.outbox.depth() > 0 && (!events.length || response.ack.events_through >= sentThrough);
     const newResults = this.commandLedger.pendingResults(LIMITS.max_command_results).some((r) => !sentResults.has(r.command_id));
-    const newAcks = !this.socket.independentIngress && this.ingressLedger.pendingAcks(LIMITS.max_ingress_items * 5).some((a) => !sentAcks.has(a.id));
+    const newAcks = !this.socket.independentIngress && (await this.ingress.run({ type: "pending" })).some((a) => !sentAcks.has(a.id));
     return moreEvents || newResults || newAcks || this.transient.length > 0 || response.commands.length > 0 || response.ingress.length > 0 ? 0 : response.next_poll_ms;
   }
 
@@ -811,38 +824,15 @@ export class CloudLink {
     const batch = this.ingressTail.then(async () => {
       for (const item of items) {
         if (!current()) break;
-        await processIngressItem(item, { baseUrl: this.deps.localBaseUrl, enabled: () => this.deps.config.cloud.ingress, ledger: this.ingressLedger, logger: this.deps.logger, fetchImpl: this.deps.fetchImpl });
-        if (current() && this.socket.independentIngress) void this.flushReceipts();
+        const token = this.socket.independentIngress && this.socketCurrent?.() && this.deps.secrets()[CLOUD_TOKEN_ENV];
+        const cloud = this.deps.config.cloud;
+        const epoch = this.socket.epoch;
+        await this.ingress.run({ type: "deliver", item, base: this.deps.localBaseUrl(), enabled: cloud.ingress,
+          receipt: token ? { url: resolveCloudUrl(this.env(), cloud), token, epoch, generation: Atomics.load(epoch, 0) } : undefined });
       }
     });
     this.ingressTail = batch.catch(() => {});
     return batch;
-  }
-
-  /** One bounded writer sends only durable receipts. A failed request leaves
-   * the ledger intact for normal sync, without replaying the local webhook. */
-  private async flushReceipts(): Promise<void> {
-    if (this.sendingReceipts) return;
-    this.sendingReceipts = true;
-    try {
-      while (this.socket.independentIngress && this.socketCurrent?.()) {
-        const batch = this.ingressLedger.pendingAcks(LIMITS.max_ingress_items);
-        if (!batch.length) return;
-        const url = resolveCloudUrl(this.env(), this.deps.config.cloud);
-        const token = this.deps.secrets()[CLOUD_TOKEN_ENV];
-        if (!token) return;
-        const answer = await cloudRequest<{ ok: boolean }>(url, "/api/agent/ingress-acks", {
-          token, body: batch, timeoutMs: 10_000, maxResponseBytes: 1024, fetchImpl: this.deps.fetchImpl,
-        });
-        if (answer.body?.ok !== true) throw new Error("missing receipt confirmation");
-        this.ingressLedger.acksSent(batch.map((ack) => ack.id));
-      }
-    } catch {
-      this.socket.fail();
-      this.wake();
-    } finally {
-      this.sendingReceipts = false;
-    }
   }
 
   /** Reconciles the cloud-managed skills in the background; when something changed, the next sync carries a snapshot so the dashboard sees it now. */

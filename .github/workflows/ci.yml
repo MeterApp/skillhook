@@ -51,6 +51,9 @@ jobs:
       - name: Build
         run: pnpm run build
 
+      - name: Compiled webhook workers
+        run: node --import tsx --test scripts/webhook-workers.node-test.mjs
+
       - name: Config schema is current
         run: pnpm run schema --check
 
