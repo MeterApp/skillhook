@@ -1,5 +1,18 @@
 import type { JobQueue } from "./queue.js";
 
+// A busy server used to drain for ten minutes, then start draining again
+// at the next minute boundary. Give queued webhooks a chance to run even
+// when another job lasts hours. An idle tick never has to wait for backoff.
+export function automaticRestartWindow() {
+  let nextBusyAttempt = 0;
+  return (running: number, now = performance.now()): number | null => {
+    if (running === 0) return 0;
+    if (now < nextBusyAttempt) return null;
+    nextBusyAttempt = now + 15 * 60_000;
+    return 30;
+  };
+}
+
 /** Commit a restart only after the queue is idle; a bounded timeout always restores dispatch. */
 export async function prepareRestart(queue: Pick<JobQueue, "drain" | "resumeDispatch" | "shutdown">, options: { force: boolean; waitSeconds: number }): Promise<boolean> {
   if (options.force) {

@@ -4,6 +4,8 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- Automatic updates on a busy machine now pause dispatch for at most 30 seconds every 15 minutes. An idle check can restart immediately. Manual restart settings are unchanged.
+
 ## 0.29.0 (2026-12-15)
 
 - Installed servers process webhook signatures, bodies, filters and fingerprints in bounded workers. Hosted webhook connections and delivery receipts run off the job loop, and job retention runs after admission.
