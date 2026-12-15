@@ -263,7 +263,7 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
   if (deep && config && isDirectory(paths.jobsDir)) {
     try {
       const store = new JobStore(paths.jobsDir, { maxJobs: config.jobs.max_jobs, dedupeWindowSeconds: config.jobs.dedupe_window_seconds });
-      for (const job of store.list({ limit: 300 })) if (!lastJobs.has(job.skill)) lastJobs.set(job.skill, job);
+      for (const job of await store.recent({ limit: 300 })) if (!lastJobs.has(job.skill)) lastJobs.set(job.skill, job);
     } catch {
       /* no jobs to look at */
     }
@@ -387,7 +387,7 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
   if (config && claude && isDirectory(paths.jobsDir)) {
     try {
       const store = new JobStore(paths.jobsDir, { maxJobs: config.jobs.max_jobs, dedupeWindowSeconds: config.jobs.dedupe_window_seconds });
-      const fallbacks = claudeFallbackCheck(store.list({ since: new Date(Date.now() - FALLBACK_WINDOW_MS).toISOString(), limit: 1000 }));
+      const fallbacks = claudeFallbackCheck(await store.recent({ since: new Date(Date.now() - FALLBACK_WINDOW_MS).toISOString(), limit: 1000 }));
       check("runners", "claude fallbacks", fallbacks.status, fallbacks.detail, fallbacks.hint, fallbacks.data);
     } catch (error) {
       check("runners", "claude fallbacks", "skip", `could not read the jobs: ${errorMessage(error)}`);

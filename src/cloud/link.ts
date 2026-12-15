@@ -682,8 +682,7 @@ export class CloudLink {
       // Recovery may have happened before the link subscribed, or a previous process may have died between
       // updating job.json and spooling the event. Replay retained interruptions on each new link session.
       // The durable outbox retries until acknowledged; a duplicate terminal record is safe to project.
-      for (const id of this.deps.store.ids()) {
-        const job = this.deps.store.get(id);
+      for await (const job of this.deps.store.scanRecent()) {
         if (job?.status === "interrupted") this.outbox.append(machineId, "job.finished", this.prepare({ type: "job.finished", seq: 0, at: nowIso(), data: { job } }));
       }
       this.needsStartEvent = false;
@@ -714,6 +713,9 @@ export class CloudLink {
         })
         .catch((error: unknown) => this.deps.logger.warn("health report for the cloud failed", { error: errorMessage(error) }));
     }
+    // Gather snapshot stats before sampling the outbox. Local events and
+    // socket work continue while the filesystem reads are in progress.
+    const snapshot = snapshotDue ? await this.snapshot() : undefined;
     // Read receipts before sampling the live outbox. A wake during this
     // asynchronous read must be part of the request about to go out.
     const independent = this.socket.independentIngress;
@@ -734,7 +736,7 @@ export class CloudLink {
       wait: idle && !this.socket.active && !this.refreshSocket,
       machine: { id: machineId, ...machineInfo(state, cloud.enabled ? this.deps.config.public_url : undefined) },
       status: { queue: this.queueStats(), running_jobs: this.runningJobs(), link: { state: this.state === "connecting" || this.state === "disabled" || this.state === "disconnected" ? "connecting" : this.state, ...(this.reason ? { reason: this.reason } : {}), mode: cloud.mode, outbox_depth: this.outbox.depth(), dropped_total: this.outbox.droppedTotal(), watched_jobs: this.watches.size } },
-      ...(snapshotDue ? { snapshot: this.snapshot() } : {}),
+      ...(snapshot ? { snapshot } : {}),
       events: [...events, ...transient],
       command_results: commandResults,
       ingress_acks: ingressAcks,

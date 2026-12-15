@@ -83,7 +83,7 @@ export interface CollectAccountsInput {
   /** The environment the probes start from (`baseRunEnv`). */
   baseEnv: Record<string, string>;
   skills: Skill[];
-  store?: Pick<JobStore, "list">;
+  store?: Pick<JobStore, "list"> & Partial<Pick<JobStore, "recent">>;
   states: AccountStateStore;
   /** The server's readiness cache, when there is one (shared with the queue's pre-flight). */
   readiness?: ReadinessCache;
@@ -201,7 +201,8 @@ export async function collectAccounts(input: CollectAccountsInput): Promise<Acco
   const accounts = listAccounts(config, input.home).filter((a) => !input.only || a.name === input.only);
   const now = Date.now();
   const since = new Date(now - 86_400_000).toISOString();
-  const counts = countJobs(input.store ? input.store.list({ since, limit: 5000 }) : []);
+  const window = { since, limit: 5000 };
+  const counts = countJobs(input.store?.recent ? await input.store.recent(window) : input.store?.list(window) ?? []);
   // Which skills use which account, and skills that name accounts wrongly.
   const usedBy = new Map<string, string[]>();
   const problems: AccountsReport["problems"] = [];

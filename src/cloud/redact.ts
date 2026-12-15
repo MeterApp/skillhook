@@ -63,17 +63,24 @@ function scrubString(text: string, values: string[]): string {
   let out = scrubAssignments(text);
   for (const value of values) {
     if (out.includes(value)) out = out.replaceAll(value, REDACTED);
-    const escaped = JSON.stringify(value).slice(1, -1);
-    if (escaped !== value && out.includes(escaped)) out = out.replaceAll(escaped, REDACTED);
   }
   return out;
 }
 
 /** A deep copy of `value` with every secret value replaced, raw or JSON-escaped, and every credential-looking `NAME=value` blanked, in every string. */
 export function scrubSecrets<T>(value: T, secrets: Record<string, string> | string[]): T {
-  const values = Array.isArray(secrets) ? secrets : secretValues(secrets);
+  // Compute the escaped forms once per record, preserving replacement order.
+  // A large snapshot previously re-encoded every credential for every string.
+  const values: string[] = [];
+  let shortest = Infinity;
+  for (const raw of Array.isArray(secrets) ? secrets : secretValues(secrets)) {
+    values.push(raw);
+    shortest = Math.min(shortest, raw.length);
+    const escaped = JSON.stringify(raw).slice(1, -1);
+    if (escaped !== raw) values.push(escaped);
+  }
   const walk = (node: unknown): unknown => {
-    if (typeof node === "string") return scrubString(node, values);
+    if (typeof node === "string") return node.length < shortest ? scrubAssignments(node) : scrubString(node, values);
     if (Array.isArray(node)) return node.map(walk);
     if (node && typeof node === "object") {
       const out: Record<string, unknown> = {};
