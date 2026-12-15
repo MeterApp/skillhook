@@ -35,7 +35,9 @@ The machine token stays on HTTPS. The Cloud service checks the backing credentia
 
 Send `x-skillhook-ingress: v1` with the ticket request. Only `ready+ingress` enables this mode. Plain `ready`
 keeps the idle protocol above. The socket may send one ingress-only `SyncResponse` immediately. Local events
-cancel only the command pull. After local delivery, send the text frame `ingress` to accept the next batch.
+cancel only the command pull. An `ingress` frame allows Cloud to send one further batch. Installed clients may read one batch ahead
+while the preceding batch is admitted. The worker holds at most one batch in reserve and delivers batches
+in order. A credit never acknowledges a delivery. Only confirmed receipts release sealed payloads.
 While active, uploads carry `x-skillhook-ingress: socket` so Cloud reserves webhook claims for the socket.
 
 A separate writer sends `POST /api/agent/ingress-acks` with the machine bearer and a JSON array of one to

@@ -231,7 +231,7 @@ can receive a batch of commands and hosted webhooks directly. `skillhook cloud s
 With a compatible Cloud, hosted webhooks arrive even during large event uploads and commands. The machine
 confirms local delivery separately. `skillhook cloud status --json` reports `independent_ingress` on the link.
 In installed builds the socket runs in its own Node worker. Another worker replays hosted requests through
-the local HTTP listener, records durable receipts and sends them to Cloud. The worker can confirm an admitted
+the local HTTP listener, records durable receipts and sends them to Cloud. The socket worker may buffer one additional batch while local delivery is busy. The receipt worker can confirm an admitted
 request even while a job is blocking the server thread. The link reports `webhook_workers` in
 `skillhook cloud status --json`. A stalled server can still delay the initial admission and the final queue write.
 If an upgrade fails, the connection goes quiet or the network blocks WebSockets, the machine keeps working over
