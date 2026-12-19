@@ -4,6 +4,8 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- A job refused before its runner starts (disk preflight, project commit check, run preparation, cloud definition refresh) now records failure kind `unknown` with the refusal message. Before, it had only `error`, so synced jobs showed a failure of null. The default retry and fallback lists do not include `unknown`.
+
 ## 0.29.2 (2026-12-15)
 
 - Hand buffered webhook batches to the daemon before reconnecting. Keep completed verification results across main-thread stalls, and yield between job starts so bursts of queued work do not crowd out admission.

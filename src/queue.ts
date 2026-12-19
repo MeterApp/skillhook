@@ -647,7 +647,8 @@ export class JobQueue extends EventEmitter {
         this.events.emit("job.updated", { job: running.job, fields: ["definition_sha256", "definition_fresh"] });
       }
     } catch (error) {
-      this.finish(job, { status: "failed", started_at: nowIso(), error: errorMessage(error) });
+      const message = errorMessage(error);
+      this.finish(job, { status: "failed", started_at: nowIso(), error: message, failure: { kind: "unknown", retryable: false, message } });
       return;
     }
 
@@ -803,7 +804,10 @@ export class JobQueue extends EventEmitter {
       if (running.project) assertProjectCommit(running.project.dir, running.project.commit);
       prepared = prepareRun({ skill, config, research, secrets: this.deps.secrets(), fileSecrets, store, job, event: store.readEvent(job.id), cwd: running.workspace?.cwd ?? job.cwd, processEnv: this.deps.processEnv });
     } catch (error) {
-      return fail(errorMessage(error));
+      // A refusal before spawn (disk preflight, project commit, run preparation) still names a failure kind, so the
+      // cloud's jobs.failure is never null for a failed job. "unknown" is not in any default retry or fallback list.
+      const message = errorMessage(error);
+      return fail(message, { kind: "unknown", retryable: false, message });
     }
 
     const { runner, ctx, invocation } = prepared;
