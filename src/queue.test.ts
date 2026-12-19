@@ -26,6 +26,7 @@ describe("JobQueue with ad-hoc jobs", () => {
     queue.enqueue(job);
     const done = await queue.waitFor(job.id, 5000);
     expect(done).toMatchObject({ status: "failed", error: expect.stringContaining("Disk preflight") });
+    expect(done?.failure).toMatchObject({ kind: "unknown", retryable: false, message: expect.stringContaining("Disk preflight") });
     expect(done?.error).toContain("workspaces=80 GiB");
     expect(done?.command).toBeUndefined();
     expect(done?.pid).toBeUndefined();
