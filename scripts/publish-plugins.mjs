@@ -7,9 +7,12 @@
 // The mirror is what Anthropic's plugin directory installs, and the directory refuses local MCP servers, scripts and
 // package manager files from organizations that are not Verified. So the mirror carries the skills and the hosted
 // Skillhook Cloud server only (mirrorServers below); this repository's own marketplace keeps the two local servers.
+// Google Antigravity installs the same mirror (`agy plugin install https://github.com/MeterApp/skillhook-plugins`): it reads
+// .antigravity-plugin/plugin.json and mcp_config.json and never loads .mcp.json, so both get the mirror's servers, and
+// `agy plugin validate --strict` runs when agy is installed (AGY_BIN, or ~/.local/agy/bin/agy, or agy on PATH).
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -34,7 +37,7 @@ try {
     try { run('gh', ['repo', 'view', repo, '--json', 'name']); } catch { exists = false; }
     if (exists) run('gh', ['repo', 'clone', repo, checkout, '--', '--depth', '1']);
     else {
-      run('gh', ['repo', 'create', repo, '--public', '--description', 'Skillhook plugin for Claude Code, Codex and Cursor: webhook skills and Skillhook Cloud MCP', '--homepage', 'https://skillhook.dev/?ref=plugin']);
+      run('gh', ['repo', 'create', repo, '--public', '--description', 'Skillhook plugin for Claude Code, Codex, Cursor and Antigravity: webhook skills and Skillhook Cloud MCP', '--homepage', 'https://skillhook.dev/?ref=plugin']);
       run('git', ['init', '-b', 'main'], checkout);
       run('git', ['remote', 'add', 'origin', `https://github.com/${repo}.git`], checkout);
     }
@@ -52,11 +55,15 @@ try {
   mkdirSync(join(checkout, '.agents/plugins'), { recursive: true });
   writeFileSync(join(checkout, '.agents/plugins/marketplace.json'), `${JSON.stringify(codexMarketplace, null, 2)}\n`);
   writeFileSync(join(checkout, '.mcp.json'), `${JSON.stringify({ mcpServers: mirrorServers }, null, 2)}\n`);
-  for (const directory of ['.claude-plugin', '.codex-plugin', '.cursor-plugin']) {
+  // Antigravity infers the transport from `url`; its schema has no `type`.
+  const antigravityServers = Object.fromEntries(Object.entries(mirrorServers).map(([name, { type, ...server }]) => [name, server]));
+  writeFileSync(join(checkout, 'mcp_config.json'), `${JSON.stringify({ mcpServers: antigravityServers }, null, 2)}\n`);
+  for (const directory of ['.claude-plugin', '.codex-plugin', '.cursor-plugin', '.antigravity-plugin']) {
     const file = join(checkout, directory, 'plugin.json');
     const manifest = JSON.parse(readFileSync(file, 'utf8'));
     manifest.repository = `https://github.com/${repo}`;
-    manifest.description = mirrorDescription;
+    // Antigravity's description is its own short Marketplace line, already true of the mirror.
+    if (directory !== '.antigravity-plugin') manifest.description = mirrorDescription;
     writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`);
   }
   const readme = readFileSync(mirrorReadme, 'utf8');
@@ -64,6 +71,7 @@ try {
   rmSync(join(checkout, 'CHANGELOG.md'), { force: true });
   checkDirectoryPolicy(checkout);
   console.log(run(process.env.CLAUDE_BIN || 'claude', ['plugin', 'validate', checkout, '--strict', '--profile', 'directory']));
+  validateAntigravity(checkout);
   if (output || dryRun) console.log(`Validated skillhook ${version}: ${checkout}`);
   else {
     if (run('git', ['status', '--porcelain'], checkout)) {
@@ -93,7 +101,33 @@ function checkDirectoryPolicy(dir) {
     }
   };
   walk(dir);
-  for (const [name, server] of Object.entries(JSON.parse(readFileSync(join(dir, '.mcp.json'), 'utf8')).mcpServers)) {
-    if (server.command || !server.url) throw new Error(`.mcp.json server "${name}": the directory refuses local MCP servers`);
+  for (const file of ['.mcp.json', 'mcp_config.json']) {
+    for (const [name, server] of Object.entries(JSON.parse(readFileSync(join(dir, file), 'utf8')).mcpServers)) {
+      if (server.command || !server.url) throw new Error(`${file} server "${name}": the directory refuses local MCP servers`);
+    }
   }
+}
+
+/**
+ * `agy plugin validate --strict`, when agy is installed. The one warning accepted is ".mcp.json: never loaded": Claude Code,
+ * Codex and Cursor need that file, and Antigravity leaves it out of Marketplace bundles. Anything else fails the publish.
+ */
+function validateAntigravity(dir) {
+  const candidates = [process.env.AGY_BIN, join(homedir(), '.local/agy/bin/agy'), 'agy'].filter(Boolean);
+  const agy = candidates.find((bin) => { try { execFileSync(bin, ['--version'], { stdio: 'ignore' }); return true; } catch { return false; } });
+  if (!agy) {
+    console.log('agy is not installed: skipped `agy plugin validate --strict` (scripts/plugin-audit.ts checks the manifest rules)');
+    return;
+  }
+  let output;
+  try {
+    output = execFileSync(agy, ['plugin', 'validate', '--strict', dir], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (error) {
+    output = `${error.stdout ?? ''}${error.stderr ?? ''}`;
+  }
+  console.log(output.trim());
+  const findings = output.split('\n').map((line) => line.trim()).filter((line) => /^[✗⚠]/.test(line));
+  const unexpected = findings.filter((line) => !/^⚠ \.mcp\.json: never loaded\b/.test(line));
+  if (unexpected.length) throw new Error(`agy plugin validate --strict: ${unexpected.join('; ')}`);
+  if (!/mcpServers [1-9]/.test(output) || !/skills [1-9]/.test(output)) throw new Error('agy plugin validate found no skills or MCP servers');
 }

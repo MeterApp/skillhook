@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { auditPlugin, PLUGIN_DIR, scanManifest, scanText } from "./plugin-audit.js";
+import { auditPlugin, PLUGIN_DIR, scanManifest, scanText, SKILL_BODY_MAX_BYTES } from "./plugin-audit.js";
 
 // The patterns are assembled from pieces so that this file itself does not read like a credential read.
 const VAR = ["$", "GRANOLA_API_", "KEY"].join("");
@@ -70,6 +70,60 @@ describe("plugin audit", () => {
     expect(auditPlugin(root)).toEqual([
       `.claude-plugin/plugin.json at the repository root: the plugin lives in ${PLUGIN_DIR}`,
       `${PLUGIN_DIR}/README.md is a symbolic link: the plugin folder must hold its own files (copy it instead)`,
+    ]);
+  });
+
+  it("keeps every skill body under what Antigravity loads", () => {
+    const body = "x".repeat(SKILL_BODY_MAX_BYTES + 1);
+    expect(auditPlugin(fakePlugin({ "skills/a/SKILL.md": `---\nname: a\n---\n${body}` }))).toEqual([
+      `${PLUGIN_DIR}/skills/a/SKILL.md: the body is ${SKILL_BODY_MAX_BYTES + 1} bytes, over ${SKILL_BODY_MAX_BYTES} (Antigravity loads only the first 24000); move detail into a linked references/*.md`,
+    ]);
+  });
+
+  it("checks the Antigravity manifest, its logo and mcp_config.json", () => {
+    const servers = { mcpServers: { "skillhook-cloud": { type: "http", url: "https://skillhook.dev/api/mcp" } } };
+    const manifest = {
+      name: "skillhook",
+      displayName: "Skillhook",
+      version: "0.1.0",
+      description: "Run Agent Skills from webhooks on your own machine and operate every Skillhook Cloud machine from your agent.",
+      logo: "assets/logo.png",
+      suggestedPrompts: ["Set up skillhook on this machine."],
+      author: { name: "Meter", email: "team@example.com", url: "https://example.com" },
+      keywords: ["webhook"],
+    };
+    const logo = path.join(path.dirname(fileURLToPath(import.meta.url)), "../plugins/skillhook/assets/logo.png");
+    const good = {
+      ".mcp.json": JSON.stringify(servers),
+      "mcp_config.json": JSON.stringify({ mcpServers: { "skillhook-cloud": { url: "https://skillhook.dev/api/mcp" } } }),
+      ".antigravity-plugin/plugin.json": JSON.stringify(manifest),
+    };
+    const withLogo = (files: Record<string, string>, png: Buffer = readFileSync(logo)) => {
+      const root = fakePlugin(files);
+      mkdirSync(path.join(root, PLUGIN_DIR, "assets"), { recursive: true });
+      writeFileSync(path.join(root, PLUGIN_DIR, "assets/logo.png"), png);
+      return root;
+    };
+    expect(auditPlugin(withLogo(good))).toEqual([]);
+    const small = Buffer.from(readFileSync(logo));
+    small.writeUInt32BE(64, 16);
+    small.writeUInt32BE(64, 20);
+    const bad = {
+      ...good,
+      "mcp_config.json": JSON.stringify({ mcpServers: { skillhook_cloud: { type: "http", url: "https://skillhook.dev/api/mcp" } } }),
+      ".antigravity-plugin/plugin.json": JSON.stringify({ ...manifest, $schema: "x", displayName: "Skillhook MCP", description: "Short.", suggestedPrompts: ["a", "b", "c", "d"], keywords: ["Webhook"] }),
+    };
+    const file = `${PLUGIN_DIR}/.antigravity-plugin/plugin.json`;
+    expect(auditPlugin(withLogo(bad, small))).toEqual([
+      `${file}: "$schema" is not an Antigravity manifest field (with $schema it loads as an Agent Plugins manifest and ignores mcp_config.json)`,
+      `${file}: displayName "Skillhook MCP" must not end in "Plugin" or "MCP"`,
+      `${file}: description is 6 characters; keep it between 80 and 200 (120-160 reads best)`,
+      `${file}: suggestedPrompts must be 1 to 3 non-empty strings`,
+      `${file}: keywords must be lowercase strings`,
+      `${file}: logo assets/logo.png is 64x64; it must be square and at least 128 px`,
+      `${PLUGIN_DIR}/mcp_config.json: server name "skillhook_cloud" must not contain underscores`,
+      `${PLUGIN_DIR}/mcp_config.json: server "skillhook_cloud" must not set "type"`,
+      `${PLUGIN_DIR}/mcp_config.json must list the same servers as .mcp.json (without "type")`,
     ]);
   });
 
