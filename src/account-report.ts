@@ -126,7 +126,7 @@ export function accountAttention(account: ResolvedAccount, readiness: RunnerRead
   const now = context.now ?? Date.now();
   const login = `skillhook accounts login ${account.name}`;
   const out: AccountAttention[] = [];
-  if (!account.disabled && billingLapsed(state)) return [{ level: "fail", code: "billing_lapsed", message: BILLING_DETAIL, fix: billingFix(account.name) }];
+  if (!account.disabled && billingLapsed(state)) return [{ level: "fail", code: "billing_lapsed", message: BILLING_DETAIL, fix: billingFix(account.name, config.account_policy.billing_recheck_minutes) }];
   if (account.disabled) out.push({ level: "info", code: "disabled", message: "disabled: no run uses it", fix: `skillhook accounts enable ${account.name}` });
   else if (!readiness.found) out.push({ level: "fail", code: "not_installed", message: readiness.detail, ...(readiness.hint ? { fix: readiness.hint } : {}) });
   else if (!readiness.ready) {

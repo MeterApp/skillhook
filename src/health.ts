@@ -407,7 +407,7 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
       const attention = accountAttention(account, readiness, state, config, { skills, defaultFor });
       const worst = attention.find((a) => a.level === "fail") ?? attention.find((a) => a.level === "warn");
       const who = readiness.identity?.email ?? state.identity?.email;
-      const data = { account: account.name, runner: account.runner, kind: account.kind, dir: account.dir, ready: readiness.ready && !billingLapsed(state), expired: readiness.expired ?? false, email: who ?? null, plan: state.identity?.plan ?? null, limited_until: state.limited_until ?? null, skills, attention: attention.map((a) => a.code) };
+      const data = { account: account.name, runner: account.runner, kind: account.kind, dir: account.dir, ready: readiness.ready && !billingLapsed(state), ...(billingLapsed(state) ? { billing_lapsed: true, billing_checked_at: state.billing_checked_at ?? null, billing_check_result: state.billing_check_result ?? null } : {}), expired: readiness.expired ?? false, email: who ?? null, plan: state.identity?.plan ?? null, limited_until: state.limited_until ?? null, skills, attention: attention.map((a) => a.code) };
       const used = skills.length ? ` (${skills.length} skill(s): ${skills.join(", ")})` : defaultFor.length ? ` (default for ${defaultFor.join(", ")})` : "";
       if (account.disabled) check("runners", `account ${account.name}`, "skip", `disabled${used}`, `skillhook accounts enable ${account.name}`, data);
       else if (worst) check("runners", `account ${account.name}`, worst.level === "fail" ? "fail" : "warn", `${worst.message}${used}`, worst.fix, data);

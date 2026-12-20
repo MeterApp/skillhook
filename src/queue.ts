@@ -555,7 +555,7 @@ export class JobQueue extends EventEmitter {
     if (!job.account) return;
     try {
       const before: AccountState = this.accountStates.get(job.account);
-      // A concurrent attempt may finish after the first refusal. Only an operator reset releases the hold.
+      // A concurrent attempt may finish after the first refusal. Only a successful subscription check or an explicit reset releases the hold.
       if (billingLapsed(before)) return;
       const ok = attempt.status === "succeeded";
       const failure = attempt.failure && (attempt.status === "failed" || attempt.status === "timed_out") ? attempt.failure : undefined;

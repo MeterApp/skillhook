@@ -1,11 +1,13 @@
 // What an account is, as its own CLI reports it: who is logged in, on which plan, whether the login expired, and how
 // much of each usage window is used. Claude Code answers through its control protocol (`claude -p --input-format
 // stream-json`: `initialize`, `get_usage`, `get_status`), Codex through `codex app-server` (JSON-RPC `account/read`,
-// `account/rateLimits/read`). No prompt is sent and skillhook never touches a token: the CLI asks its provider with the
+// `account/rateLimits/read`). Identity and usage probes send no prompt. The CLI asks its provider with the
 // account's own login, as it does before every run. The parsers are pure and pinned by captured real answers in the tests.
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
-import type { AccountIdentity, AccountUsage, ResolvedAccount, UsageWindow } from "./accounts.js";
+import { claudeBillingRefusal } from "./runners/failure.js";
+import { rateLimitWindows } from "./runners/claude.js";
+import type { AccountIdentity, AccountUsage, ResolvedAccount, RunRateLimits, UsageWindow } from "./accounts.js";
 import { probeEnv } from "./runners/env.js";
 import { resolveCommand } from "./tools.js";
 import { isPlainObject, nowIso } from "./util.js";
@@ -176,10 +178,55 @@ export function converse(command: string, args: string[], env: Record<string, st
 /** The flags that keep a probe from doing anything a run does: no hooks, no MCP servers, no saved session. */
 const CLAUDE_PROBE_ARGS = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--settings", '{"disableAllHooks":true}'];
 
+/**
+ * A setup token can still log in and cannot read usage windows after a subscription lapses. Only a
+ * completed model request proves the account can run. No skill, user data, tools or saved session.
+ */
+export async function checkClaudeSubscription(options: ProbeAccountOptions): Promise<RunRateLimits | "billing" | undefined> {
+  const resolved = resolveCommand(options.command, options.env.PATH);
+  if (!resolved.path) return;
+  const env: Record<string, string> = { ...claudeProbeEnv(options.env), CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" };
+  let windows: RunRateLimits = {};
+  let sent = false;
+  let outcome: RunRateLimits | "billing" | undefined;
+  const result = await converse(
+    resolved.path,
+    [...resolved.lead, ...CLAUDE_PROBE_ARGS, "--setting-sources", "", "--tools", "", "--disable-slash-commands", "--model", "haiku", "--max-turns", "1", "--system-prompt", "Reply only OK."],
+    env,
+    options.timeoutMs ?? 20_000,
+    (session) => session.send({ type: "control_request", request_id: "init", request: { subtype: "initialize" } }),
+    (message, session) => {
+      if (!sent && message.type === "control_response" && isPlainObject(message.response) && message.response.request_id === "init") {
+        const init = message.response.response;
+        if (message.response.subtype !== "success" || !isPlainObject(init) || !isPlainObject(init.account)) return true;
+        const account = init.account;
+        // Never confirm a subscription using an API key, a different provider or a fallback login.
+        if (account.apiProvider !== "firstParty" || parseClaudeAccount(account).method !== "subscription" || (account.apiKeySource && account.apiKeySource !== "none")) return true;
+        if (env.CLAUDE_CODE_OAUTH_TOKEN && account.tokenSource !== "CLAUDE_CODE_OAUTH_TOKEN") return true;
+        sent = true;
+        session.send({ type: "user", session_id: "", parent_tool_use_id: null, message: { role: "user", content: "Reply only OK." } });
+        session.end();
+      }
+      if (message.type === "rate_limit_event" && isPlainObject(message.rate_limit_info)) windows = { ...windows, ...rateLimitWindows(message.rate_limit_info) };
+      if (message.type !== "result") return false;
+      if (sent && message.is_error === true && claudeBillingRefusal(message.result)) outcome = "billing";
+      if (sent && message.subtype === "success" && message.is_error === false && typeof message.result === "string" && message.result.trim().length > 0
+        && isPlainObject(message.usage) && typeof message.usage.output_tokens === "number" && message.usage.output_tokens > 0
+        && !Object.values(windows).some((w) => w.status === "rejected")) outcome = windows;
+      return true;
+    },
+  );
+  return result.done ? outcome : undefined;
+}
+
+function claudeProbeEnv(env: Record<string, string>): Record<string, string> {
+  return { ...probeEnv(env), ENABLE_CLAUDEAI_MCP_SERVERS: "false", CLAUDE_CODE_AUTO_CONNECT_IDE: "0", CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL: "1" };
+}
+
 export async function probeClaudeAccount(options: ProbeAccountOptions): Promise<AccountReport> {
   const resolved = resolveCommand(options.command, options.env.PATH);
   if (!resolved.path) return { ok: false, loggedIn: false, error: `${resolved.command} not found on PATH` };
-  const env = { ...probeEnv(options.env), ENABLE_CLAUDEAI_MCP_SERVERS: "false", CLAUDE_CODE_AUTO_CONNECT_IDE: "0", CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL: "1" };
+  const env = claudeProbeEnv(options.env);
   const answers: Record<string, unknown> = {};
   const result = await converse(
     resolved.path,
