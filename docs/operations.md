@@ -261,7 +261,8 @@ Once the cause is fixed (a secret pasted, a filter corrected, a skill installed)
 | `account_policy.usage_avoid_percent` | `90` | A usage window at or above this puts the account behind every account with more left, so a run does not start on an account about to hit its limit (`100`: only an actual limit does). |
 | `account_policy.failover` | `true` | Run the job again as the pool's next account when it failed with `auth`, `billing` or `usage_limit` before the agent produced anything. |
 | `account_policy.limited_cooldown_minutes` | `60` | How long a limited account is skipped when the CLI did not say when its limit resets. |
-| `account_policy.billing_recheck_minutes` | `15` | Check lapsed Claude subscriptions with a short, tool-free model request and restore them on success. Set to 0 to disable these checks. See [subscription recovery](accounts.md#subscription-recovery). |
+| `account_policy.billing_recheck_mode` | `"adaptive"` | Recheck lapsed subscriptions based on eligible work and available accounts. Idle pools wait at least 60 minutes. With one usable account, check within 5 minutes. With none, dispatch can trigger a check once per minute per account. Use `"fixed"` for a constant interval. |
+| `account_policy.billing_recheck_minutes` | `15` | Normal interval in minutes. Check lapsed Claude subscriptions with a short, tool-free model request and restore them on success. Set to 0 to disable these checks. See [subscription recovery](accounts.md#subscription-recovery). |
 | `account_policy.usage_poll_minutes` | `0` | While `serve` runs, read every account's usage windows this often through its own CLI (0: only on `skillhook accounts usage`). |
 | `account_policy.usage_warn_percent` | `85` | A usage window at or above this needs attention. |
 | `account_policy.notify` | `"none"` | `desktop`: `serve` shows a desktop notification when an account stops working, hits a limit or recovers. |

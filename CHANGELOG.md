@@ -4,6 +4,10 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.29.5 (2026-12-20)
+
+- Adapt Claude subscription recovery checks to demand and available capacity. A held account is checked every hour when idle, every 15 minutes with normal demand, every 5 minutes with one usable account, and on demand up to once per minute when the pool is empty. Concurrent jobs share checks. A ready account or fallback can start immediately.
+
 ## 0.29.4 (2026-12-20)
 
 - Restore lapsed Claude subscriptions automatically after payment. Every 15 minutes by default, the daemon makes a small tool-free Haiku request only for subscriptions on hold. A successful reply returns the account to its pool. Set `account_policy.billing_recheck_minutes` to 0 to disable these requests. Manually disabled accounts stay disabled.

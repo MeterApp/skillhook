@@ -325,7 +325,18 @@ export function billingLapsed(state: AccountState | undefined): boolean {
 
 export const BILLING_DETAIL = "Subscription lapsed or payment past due (0% available)";
 
-export function billingFix(name: string, minutes: number): string {
+/** No eligible work, a healthy pool, the last usable account, or a pool that cannot dispatch. */
+export function billingInterval(policy: Config["account_policy"], usable: number | undefined): number {
+  const minutes = policy.billing_recheck_minutes;
+  if (!minutes || policy.billing_recheck_mode === "fixed") return minutes;
+  if (usable === undefined) return Math.max(60, minutes);
+  if (usable === 0) return 1;
+  return usable === 1 ? Math.min(5, minutes) : minutes;
+}
+
+export function billingFix(name: string, policy: Config["account_policy"]): string {
+  const minutes = policy.billing_recheck_minutes;
+  if (minutes && policy.billing_recheck_mode === "adaptive") return "Renew or fix payment. Skillhook restores the account automatically and checks more often when fewer accounts are available.";
   if (minutes > 0) return `Renew or fix payment. Skillhook checks every ${minutes} min and restores the account automatically when Claude accepts a request.`;
   return `Renew or fix payment, then run skillhook accounts reset ${name}`;
 }

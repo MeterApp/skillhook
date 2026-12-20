@@ -133,6 +133,8 @@ export const ConfigSchema = z
         usage_poll_minutes: z.number().int().min(0).max(1440).default(0),
         /** Recheck a lapsed Claude subscription with a single tool-free request while serving. Zero disables rechecks. */
         billing_recheck_minutes: z.number().int().min(0).max(1440).default(15),
+        /** Adjust the interval to demand and usable accounts in each job's pool, or keep the fixed interval. */
+        billing_recheck_mode: z.enum(["adaptive", "fixed"]).default("adaptive"),
         /** A usage window at or above this percentage makes the account need attention (warn). */
         usage_warn_percent: z.number().int().min(1).max(100).default(85),
         /** `desktop`: while `serve` runs, show a notification (macOS / Linux) when an account stops being usable (logged out, expired, limited, failing to authenticate) and when it recovers. */

@@ -85,7 +85,8 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
   const readiness = new ReadinessCache({ config: () => config, env: () => baseRunEnv({ secrets: secrets(), fileSecrets: readEnvFile(ctx.paths.envFile), processEnv: ctx.io.env }), secrets, ttlMs: () => config.health.readiness_cache_seconds * 1000, events });
   // Skills Skillhook Cloud assigns to this machine (docs/cloud.md#cloud-managed-skills): idle until cloud.managed_skills is on.
   const managed = new ManagedSkills({ paths: ctx.paths, config, secrets, logger, events, registry, env: ctx.io.env });
-  const queue = new JobQueue({ store, config, registry, secrets, fileSecrets: () => readEnvFile(ctx.paths.envFile), logger, events, readiness, managed });
+  const accounts: AccountWatch = new AccountWatch({ demand: () => queue.accountDemand(), config, paths: ctx.paths, events, logger, readiness, registry, store, secrets, baseEnv: () => baseRunEnv({ secrets: secrets(), fileSecrets: readEnvFile(ctx.paths.envFile), processEnv: ctx.io.env }) });
+  const queue = new JobQueue({ store, config, registry, secrets, fileSecrets: () => readEnvFile(ctx.paths.envFile), logger, events, readiness, managed, accountWatch: accounts });
   const scheduler = new Scheduler({ registry, store, queue, config, logger, events });
   // Follow-ups sent while a job was queued or running continue its session once it ends (src/follow-up.ts).
   events.on("job.finished", ({ data: { job } }) => {
@@ -94,7 +95,6 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
   });
   // The catalogue's CLIs (docs/clis.md): installs and sign-ins the cloud starts run here, in the background.
   const clis = new CliManager({ envFile: ctx.paths.envFile, jobsDir: ctx.paths.jobsDir, baseEnv: () => baseRunEnv({ secrets: secrets(), fileSecrets: readEnvFile(ctx.paths.envFile), processEnv: ctx.io.env }) });
-  const accounts = new AccountWatch({ config, paths: ctx.paths, events, logger, readiness, registry, store, secrets, baseEnv: () => baseRunEnv({ secrets: secrets(), fileSecrets: readEnvFile(ctx.paths.envFile), processEnv: ctx.io.env }) });
   const startedAt = new Date().toISOString();
   let link: CloudLink | undefined;
   // A stall is the whole server waiting (usually the host paging): say so in the log and in the health report.
