@@ -4,6 +4,10 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.29.4 (2026-12-20)
+
+- Restore lapsed Claude subscriptions automatically after payment. Every 15 minutes by default, the daemon makes a small tool-free Haiku request only for subscriptions on hold. A successful reply returns the account to its pool. Set `account_policy.billing_recheck_minutes` to 0 to disable these requests. Manually disabled accounts stay disabled.
+
 ## 0.29.3 (2026-12-20)
 
 - When Claude Code refuses a named account because its plan ended or payment is past due, Skillhook marks it as subscription lapsed with 0% available. Eligible jobs move to the next account in the configured pool. After fixing billing, run `skillhook accounts reset <name>` on the machine.

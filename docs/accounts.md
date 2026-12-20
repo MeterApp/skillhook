@@ -127,8 +127,8 @@ The queue writes it to `jobs/.accounts.json` (`accounts reset <name>` forgets it
 - **A billing hold.** When Claude Code explicitly refuses to use a named subscription, the account has
   **0% available**. Skillhook skips it even if login checks succeed or quota resets. At startup it also checks
   the account's latest job from the last 24 hours for this refusal recorded as `unknown` by an older version.
-  A hold persists through restarts. After paying or renewing, run `skillhook accounts reset <name>` on the machine.
-  The next eligible job can use it again. A new refusal puts it back on hold.
+  A hold persists through restarts. After payment, Skillhook restores the account automatically when
+  [a subscription check](#subscription-recovery) succeeds. A new refusal puts it back on hold.
 - **A usage limit.** The account is skipped until the limit resets. The reset time is taken from the first of these
   that gives one:
   1. Claude Code's own `rate_limit_event` with a rejected window.
@@ -187,6 +187,24 @@ skillhook:
 skillhook config set tasks.audit '{"runners": ["codex", "claude"]}'
 skillhook run nightly-audit --dry-run        # shows the runner, model and account it would use
 ```
+
+## Subscription recovery
+
+While `skillhook serve` runs, every 15 minutes it refreshes login readiness for named accounts.
+Before dispatch, the queue also checks readiness and skips accounts with an active limit or a billing hold.
+
+Only Claude subscription accounts on billing hold get a model request. By default every 15 minutes,
+Skillhook asks Haiku to reply “OK” through the account's own CLI, with tools, hooks, memory, MCP servers
+and session persistence disabled. The request contains no skill or job data. It can consume a small amount
+of subscription usage. Skillhook never sends this request to a disabled account or an API key.
+
+A successful model response releases the hold, updates any reported usage windows and emits one
+`recovered` event. A payment refusal, exhausted quota, missing credentials, timeout or inconclusive
+answer keeps the account out of rotation. Failed checks do not create jobs or repeat the billing alert.
+
+Set `account_policy.billing_recheck_minutes` to change the interval (1–1440 minutes) or to `0` to
+turn off automatic recovery. This is independent of `usage_poll_minutes`. You can still clear a hold
+with `skillhook accounts reset <name>`. A manual disable always requires an explicit enable.
 
 ## Usage and plan
 
@@ -274,7 +292,7 @@ Each account lists its problems in `attention`, each with a level and the comman
 | `login_expired` | fail | Claude Code says `Login: Expired` | `skillhook accounts login <name>` |
 | `missing_secret` | fail | the token or key is not in `.env` | `accounts login <name> --token` / `secret set …` |
 | `not_installed` | fail | `claude` / `codex` not found | install it, or `runners.<runner>.command` |
-| `billing_lapsed` | fail | subscription lapsed or payment past due, no available capacity | fix billing, then `skillhook accounts reset <name>` |
+| `billing_lapsed` | fail | subscription lapsed or payment past due, no available capacity | renew or fix payment, then Skillhook checks automatically |
 | `auth_failed` | fail | a run failed to authenticate in the last 24 h and none succeeded since | `skillhook accounts login <name>` |
 | `limited` | warn | a usage limit; skipped until it resets | wait, or `accounts reset <name>` |
 | `usage_high` | warn | a window at or above `usage_warn_percent` | — |
@@ -339,7 +357,7 @@ account of each attempt.
   },
   "defaults": { "accounts": { "claude": ["work", "personal"], "codex": "pro" } },
   "tasks": { "coding": { "runners": ["claude", "codex"] }, "audit": { "runners": ["codex", "claude"] } },
-  "account_policy": { "strategy": "balanced", "usage_avoid_percent": 90, "failover": true, "limited_cooldown_minutes": 60, "usage_poll_minutes": 0, "usage_warn_percent": 85, "notify": "none" }
+  "account_policy": { "strategy": "balanced", "usage_avoid_percent": 90, "failover": true, "limited_cooldown_minutes": 60, "usage_poll_minutes": 0, "billing_recheck_minutes": 15, "usage_warn_percent": 85, "notify": "none" }
 }
 ```
 

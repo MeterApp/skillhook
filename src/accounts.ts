@@ -258,6 +258,9 @@ export interface AccountState {
   last_job?: string;
   /** An explicit reset acknowledges this job even if an older daemon classified it as unknown. */
   reset_job?: string;
+  /** Last automatic subscription check, persisted so restarts cannot cause a burst of requests. */
+  billing_checked_at?: string;
+  billing_check_result?: "billing" | "inconclusive";
   last_success_at?: string;
   last_failure?: { kind: FailureKind; at: string; job?: string; message?: string };
   /** Skipped by pools until then: a usage limit was hit (reset time from the CLI's message, the usage API or the cooldown). */
@@ -304,7 +307,7 @@ export class AccountStateStore {
   }
 
   reset(name: string): AccountState {
-    return this.update(name, { reset_job: this.get(name).last_job, limited_until: undefined, limited_reason: undefined, last_failure: undefined });
+    return this.update(name, { reset_job: this.get(name).last_job, billing_checked_at: undefined, billing_check_result: undefined, limited_until: undefined, limited_reason: undefined, last_failure: undefined });
   }
 
   remove(name: string): void {
@@ -322,7 +325,8 @@ export function billingLapsed(state: AccountState | undefined): boolean {
 
 export const BILLING_DETAIL = "Subscription lapsed or payment past due (0% available)";
 
-export function billingFix(name: string): string {
+export function billingFix(name: string, minutes: number): string {
+  if (minutes > 0) return `Renew or fix payment. Skillhook checks every ${minutes} min and restores the account automatically when Claude accepts a request.`;
   return `Renew or fix payment, then run skillhook accounts reset ${name}`;
 }
 
@@ -487,6 +491,10 @@ export function stateAfterRun(input: { jobId: string; ok: boolean; failure?: { k
   const patch: Partial<Record<keyof AccountState, unknown>> = { last_used_at: at, last_job: input.jobId };
   if (input.failure && (input.failure.kind === "auth" || input.failure.kind === "billing" || input.failure.kind === "usage_limit")) {
     patch.last_failure = { kind: input.failure.kind, at, job: input.jobId, ...(input.failure.message ? { message: input.failure.message } : {}) };
+  }
+  if (input.failure?.kind === "billing") {
+    patch.billing_checked_at = undefined;
+    patch.billing_check_result = undefined;
   }
   if (input.failure?.kind === "usage_limit") {
     // The CLI's own notice of the rejected window is the most exact reset time, then its message, then the cooldown.

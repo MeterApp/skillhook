@@ -131,6 +131,8 @@ export const ConfigSchema = z
         limited_cooldown_minutes: z.number().int().min(1).max(10_080).default(60),
         /** Ask Anthropic / OpenAI for each subscription account's usage windows every so many minutes while `serve` runs (0: only when a person runs `skillhook accounts usage`). */
         usage_poll_minutes: z.number().int().min(0).max(1440).default(0),
+        /** Recheck a lapsed Claude subscription with a single tool-free request while serving. Zero disables rechecks. */
+        billing_recheck_minutes: z.number().int().min(0).max(1440).default(15),
         /** A usage window at or above this percentage makes the account need attention (warn). */
         usage_warn_percent: z.number().int().min(1).max(100).default(85),
         /** `desktop`: while `serve` runs, show a notification (macOS / Linux) when an account stops being usable (logged out, expired, limited, failing to authenticate) and when it recovers. */

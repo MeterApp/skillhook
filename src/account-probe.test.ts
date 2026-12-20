@@ -1,7 +1,7 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { limitFromUsage, parseClaudeAccount, parseClaudeStatus, parseClaudeUsage, parseCodexAccount, parseCodexRateLimits, probeClaudeAccount, probeCodexAccount } from "./account-probe.js";
+import { checkClaudeSubscription, limitFromUsage, parseClaudeAccount, parseClaudeStatus, parseClaudeUsage, parseCodexAccount, parseCodexRateLimits, probeClaudeAccount, probeCodexAccount } from "./account-probe.js";
 import { mergedPath } from "./runners/env.js";
 import { FAKE_CLAUDE, FAKE_CODEX, tempHome } from "./test-support/helpers.js";
 
@@ -74,6 +74,30 @@ describe("account probes against the CLIs", () => {
     writeFileSync(path.join(dir, "expired"), "");
     expect(await probeClaudeAccount({ command: FAKE_CLAUDE, env: { ...ENV, CLAUDE_CONFIG_DIR: dir } })).toMatchObject({ ok: true, loggedIn: false, expired: true, identity: { email: "a@example.com" } });
     expect(await probeClaudeAccount({ command: "definitely-not-claude-xyz", env: ENV })).toMatchObject({ ok: false, error: "definitely-not-claude-xyz not found on PATH" });
+  });
+
+  it("proves a setup token works with one isolated, tool-free request and no job content", async () => {
+    const paths = tempHome("skillhook-billing-");
+    const dir = paths.home;
+    const record = path.join(dir, "args.json");
+    writeFileSync(path.join(dir, "record"), record);
+    const options = { command: FAKE_CLAUDE, env: { ...ENV, CLAUDE_CONFIG_DIR: dir, CLAUDE_CODE_OAUTH_TOKEN: "test-only", SKILLHOOK_JOB_ID: "private" } };
+    expect(await checkClaudeSubscription(options)).toMatchObject({ five_hour: { utilization: 0.22 } });
+    const sent = JSON.parse(readFileSync(record, "utf8"));
+    expect(sent).toMatchObject({ prompt: "Reply only OK.", memoryDisabled: "1", token: true, key: false, job: false });
+    expect(sent.args).toEqual(expect.arrayContaining(["--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands", '{"disableAllHooks":true}']));
+    for (const [flag, value] of [["--tools", ""], ["--setting-sources", ""], ["--max-turns", "1"], ["--model", "haiku"]]) {
+      expect(sent.args[sent.args.indexOf(flag) + 1]).toBe(value);
+    }
+    writeFileSync(path.join(dir, "billing-result.json"), JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "OK" }));
+    expect(await checkClaudeSubscription(options)).toBeUndefined();
+    expect(await checkClaudeSubscription({ ...options, timeoutMs: 1 })).toBeUndefined();
+    expect(await checkClaudeSubscription({ ...options, command: "missing-claude-xyz" })).toBeUndefined();
+    for (const account of [{ tokenSource: "claude.ai" }, { tokenSource: "CLAUDE_CODE_OAUTH_TOKEN", apiKeySource: "ANTHROPIC_API_KEY" }, { tokenSource: "CLAUDE_CODE_OAUTH_TOKEN", apiProvider: "bedrock" }]) {
+      writeFileSync(path.join(dir, "init-account.json"), JSON.stringify({ apiProvider: "firstParty", ...account }));
+      expect(await checkClaudeSubscription(options)).toBeUndefined();
+      expect(JSON.parse(readFileSync(record, "utf8"))).not.toHaveProperty("prompt");
+    }
   });
 
   it("asks codex app-server for the account and its rate limits", async () => {

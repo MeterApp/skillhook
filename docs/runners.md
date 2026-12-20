@@ -214,7 +214,7 @@ Every job that ends `failed` or `timed_out` carries `failure: {kind, code?, retr
 | `kind` | When | `retryable` |
 |---|---|---|
 | `auth` | not logged in, an expired OAuth session, an invalid API key, a `401`; also a job refused by the readiness check | no |
-| `billing` | Claude Code refused to use the subscription. Named accounts are skipped until [reset](accounts.md) | no |
+| `billing` | Claude Code refused to use the subscription. Named accounts are skipped until [automatic recovery](accounts.md#subscription-recovery) | no |
 | `usage_limit` | the subscription's usage or quota is exhausted (`You've hit your usage limit`) | no |
 | `rate_limit` | a `429`, "rate limit", "overloaded", "too many requests" | yes |
 | `budget` | Claude's `error_max_budget_usd` (`claude.max_budget_usd`) | no |
@@ -247,7 +247,7 @@ A machine can also say which runner each kind of work prefers (`tasks` in `skill
 
 Retries on the current runner happen first; once exhausted, fallbacks are considered in list order. Each runner is visited at most once per job (same-runner retries are still allowed). Object targets set their own `model` and `effort`; plain names retain the original settings. Claude synthetic API error messages do not count as agent work, but real assistant messages and tool activity prevent fallback.
 
-A billing refusal uses the `usage_limit` fallback trigger. Skillhook never retries it on the same account, even with an explicit retry list.
+Subscription recovery uses a separate Claude Code control session with `--tools ""`, `--disable-slash-commands`, `--max-turns 1`, `--model haiku` and `--no-session-persistence`. A billing refusal uses the `usage_limit` fallback trigger. Skillhook never retries it on the same account, even with an explicit retry list.
 
 The other triggers (`auth`, `usage_limit`, `rate_limit`, `crash`) and `retry` act after a run failed that way, **only when the agent had not produced anything yet** (no assistant message): the failed run becomes an entry of `attempts` (`{runner, started_at, finished_at, status, error, failure}`), the next run starts on the same runner (`retry`, after `backoff_seconds`) or on the next ready fallback runner, and the job record is the last attempt. A run that had already started acting is never repeated, because a repeat could redo its side effects; both features are off by default and belong on idempotent skills only. Each attempt gets the full `timeout_seconds`; `stdout.log` / `stderr.log` keep every attempt, separated by `--- attempt N (<runner>) ---`.
 

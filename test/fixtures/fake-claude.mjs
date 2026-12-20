@@ -84,10 +84,19 @@ if (args.includes("--input-format") && args[args.indexOf("--input-format") + 1] 
     } catch {
       continue;
     }
+    if (message.type === "user") {
+      if (recordFile) writeFileSync(recordFile, JSON.stringify({ args, prompt: message.message.content, memoryDisabled: process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS, token: Boolean(process.env.CLAUDE_CODE_OAUTH_TOKEN), key: Boolean(process.env.ANTHROPIC_API_KEY), job: Boolean(process.env.SKILLHOOK_JOB_ID) }));
+      const denied = stateFile("billing") !== undefined;
+      const custom = stateFile("billing-result.json");
+      process.stdout.write(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { rateLimitType: "five_hour", utilization: 0.22, status: "allowed" } }) + "\n");
+      process.stdout.write((custom ?? JSON.stringify({ type: "result", subtype: "success", is_error: denied, result: denied ? "Claude Code can't use your Claude subscription" : "OK", usage: { output_tokens: denied ? 0 : 1 } })) + "\n");
+      continue;
+    }
     if (message.type !== "control_request") continue;
     const subtype = message.request?.subtype;
     const expired = stateFile("expired") !== undefined || tokenRefused();
-    if (subtype === "initialize") reply(message.request_id, { commands: [], models: [], account: loggedIn() && !tokenRefused() ? { email: accountEmail() ?? "fake@example.com", subscriptionType: "max", tokenSource: process.env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "claude.ai", apiProvider: "firstParty" } : { tokenSource: "none", apiProvider: "firstParty" }, claude_code_version: "2.1.270" });
+    if (subtype === "initialize" && stateFile("init-account.json")) reply(message.request_id, { account: JSON.parse(stateFile("init-account.json")) });
+    else if (subtype === "initialize") reply(message.request_id, { commands: [], models: [], account: loggedIn() && !tokenRefused() ? { email: accountEmail() ?? "fake@example.com", subscriptionType: "max", tokenSource: process.env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "claude.ai", apiProvider: "firstParty" } : { tokenSource: "none", apiProvider: "firstParty" }, claude_code_version: "2.1.270" });
     else if (subtype === "get_usage") {
       const usage = stateFile("usage.json");
       const reset = (hours) => new Date(Date.now() + hours * 3_600_000).toISOString();

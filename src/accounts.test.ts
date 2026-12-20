@@ -233,7 +233,7 @@ function setup(accounts: Record<string, unknown>, extra: Record<string, unknown>
   const readiness = new ReadinessCache({ config: () => config, env: () => baseRunEnv({ secrets: secrets(), processEnv: ENV }), secrets, ttlMs: () => 0 });
   const events = new Events(silentLogger);
   const queue = new JobQueue({ store, config, registry, secrets, fileSecrets: secrets, logger: silentLogger, readiness, processEnv: ENV, events });
-  return { paths, config, store, registry, queue, events, dir: (name: string) => getAccount(config, paths.home, name)!.dir };
+  return { paths, config, store, registry, queue, events, readiness, secrets, dir: (name: string) => getAccount(config, paths.home, name)!.dir };
 }
 
 function readEnv(file: string): Record<string, string> {
@@ -593,6 +593,70 @@ describe("accounts: the queue picks, fails over and remembers", () => {
 });
 
 describe("accounts: what serve does between jobs", () => {
+  it("keeps billing failures quarantined across rechecks and automatically routes back after payment", async () => {
+    const ctx = setup({ a: { runner: "claude", kind: "token" }, b: { runner: "claude" } }, { account_policy: { strategy: "ordered", usage_poll_minutes: 0 } });
+    const { paths, config, store, events, registry, queue, dir } = ctx;
+    mkdirSync(dir("a"), { recursive: true });
+    writeEnv(paths, { SKILLHOOK_ACCOUNT_A_TOKEN: "test-only" });
+    writeSkill(paths, "pooled", "description: Pool.\nskillhook:\n  account: [a, b]");
+    const run = async () => {
+      const job = createManualJob({ config, store }, { skill: registry.get("pooled")!, payload: {}, trigger: "cli" });
+      queue.enqueue(job);
+      return queue.waitFor(job.id, 20_000);
+    };
+    const watch = () => new AccountWatch({ ...ctx, logger: silentLogger, baseEnv: () => ({ ...ENV, ANTHROPIC_API_KEY: "unrelated-key" }) });
+    const states = new AccountStateStore(paths.jobsDir);
+    const marker = path.join(dir("a"), "billing");
+    const updates: string[] = [];
+    events.on("account.updated", ({ data }) => { if (data.account === "a") updates.push(data.reason); });
+    writeFileSync(marker, "");
+    const due = () => states.update("a", { billing_checked_at: new Date(Date.now() - 16 * 60_000).toISOString() });
+    try {
+      expect(await run()).toMatchObject({ account: "b", status: "succeeded", attempts: [{ account: "a", failure: { kind: "billing" } }] });
+      const original = states.get("a");
+      await watch().checkBilling();
+      expect(states.get("a").billing_checked_at).toBeUndefined();
+      due();
+      const watcher = watch();
+      await Promise.all([watcher.checkBilling(), watcher.checkBilling()]);
+      expect(states.get("a").last_failure).toEqual(original.last_failure);
+      expect(states.get("a").billing_check_result).toBe("billing");
+      rmSync(marker);
+      await watch().checkBilling(); // A daemon restart also respects the persisted interval.
+      expect(await run()).toMatchObject({ account: "b", status: "succeeded" });
+      due();
+      await watch().checkBilling();
+      expect(states.get("a")).toMatchObject({ last_job: original.last_job, usage: { windows: [{ id: "five_hour", used_percent: 22 }] } });
+      expect(states.get("a").last_failure).toBeUndefined();
+      expect(states.get("a").last_success_at).toBeUndefined();
+      expect(updates).toEqual(["billing_lapsed", "recovered"]);
+      expect(await run()).toMatchObject({ account: "a", status: "succeeded" });
+      expect(store.list({ limit: 10 })).toHaveLength(3);
+    } finally {
+      await queue.shutdown();
+    }
+  });
+
+  it("never probes disabled accounts, API keys, missing tokens, ordinary limits or an opted-out machine", async () => {
+    const ctx = setup({ disabled: { runner: "claude", disabled: true }, key: { runner: "claude", kind: "api_key" }, missing: { runner: "claude", kind: "token" }, limited: { runner: "claude" }, codex: { runner: "codex" }, healthy: { runner: "claude" }, paid: { runner: "claude" } });
+    const states = new AccountStateStore(ctx.paths.jobsDir);
+    const hold = { last_failure: { kind: "billing", at: new Date(0).toISOString() } };
+    for (const name of ["disabled", "key", "missing", "codex", "paid"]) states.update(name, hold);
+    states.update("limited", { limited_until: new Date(Date.now() + 60_000).toISOString() });
+    const watch = new AccountWatch({ ...ctx, logger: silentLogger, baseEnv: () => ENV });
+    ctx.config.account_policy.billing_recheck_minutes = 0;
+    const before = states.all();
+    await watch.checkBilling();
+    expect(states.all()).toEqual(before);
+    ctx.config.account_policy.billing_recheck_minutes = 15;
+    const pending = watch.checkBilling();
+    ctx.config.accounts.paid!.disabled = true;
+    await pending;
+    expect(states.get("paid").last_failure).toEqual(hold.last_failure);
+    expect(states.get("paid").billing_checked_at).toBeDefined();
+    for (const name of ["disabled", "key", "missing", "limited", "healthy", "codex"]) expect(states.get(name)).toEqual(before[name] ?? {});
+  });
+
   it("recognises a recent pre-upgrade refusal once and respects an explicit reset across restarts", async () => {
     const { paths, config, store, registry, events } = setup({ a: { runner: "claude" } });
     writeSkill(paths, "old", "description: Old.\nskillhook:\n  account: a");

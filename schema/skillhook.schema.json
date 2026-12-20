@@ -324,6 +324,12 @@
           "minimum": 0,
           "maximum": 1440
         },
+        "billing_recheck_minutes": {
+          "default": 15,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1440
+        },
         "usage_warn_percent": {
           "default": 85,
           "type": "integer",

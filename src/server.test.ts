@@ -1026,7 +1026,7 @@ describe("HTTP surface", () => {
       const states = new AccountStateStore(paths.jobsDir);
       states.update("srv", { last_failure: { kind: "billing", at: new Date().toISOString() } });
       const blocked = await json(await fetch(`${base}/accounts?usage=1&refresh=1`, { headers: auth }));
-      expect(blocked).toMatchObject({ accounts: [{ status: "billing_lapsed", ready: false, attention: [{ level: "fail", code: "billing_lapsed", fix: expect.stringContaining("skillhook accounts reset srv") }] }], needs_attention: ["srv"] });
+      expect(blocked).toMatchObject({ accounts: [{ status: "billing_lapsed", ready: false, attention: [{ level: "fail", code: "billing_lapsed", fix: expect.stringContaining("restores the account automatically") }] }], needs_attention: ["srv"] });
       expect((blocked.accounts as unknown[])[0]).not.toHaveProperty("usage");
       expect((await fetch(`${base}/accounts/srv/reset`, { method: "POST", headers: { "x-forwarded-for": "203.0.113.1" } })).status).toBe(401);
       expect(states.get("srv").last_failure?.kind).toBe("billing");
