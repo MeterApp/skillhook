@@ -7,6 +7,15 @@ describe("classifyFailure", () => {
     expect(classifyFailure({ status: "failed", error: "Failed to authenticate: OAuth session expired (401)", stderr: "Selected model is at capacity. Please try a different model.", exitCode: 1, signal: null, reported: true })).toMatchObject({ kind: "auth", retryable: false });
   });
 
+  it("only quarantines an explicit subscription refusal, not billing text in a skill or unrelated stderr", () => {
+    const error = "Claude Code can’t use your Claude subscription, usually because your plan has ended or a payment is past due";
+    const input = { status: "failed", exitCode: 1, signal: null, reported: true, error } as const;
+    expect(classifyFailure({ ...input, resultEvent: { is_error: true, result: error }, stderr: "OAuth warning" })).toMatchObject({ kind: "billing", retryable: false });
+    expect(classifyFailure({ ...input, resultEvent: { is_error: false, result: error } }).kind).not.toBe("billing");
+    expect(classifyFailure({ ...input, error: "payment past due", stderr: error }).kind).not.toBe("billing");
+    expect(classifyFailure({ ...input, resultEvent: { is_error: true, result: "Customer subscription lapsed" } }).kind).not.toBe("billing");
+  });
+
   it("recognises the failures the CLIs print", () => {
     // Claude Code reports an auth failure as an is_error result with subtype "success".
     expect(classifyFailure({ status: "failed", error: "Failed to authenticate: OAuth session expired and could not be refreshed", exitCode: 1, signal: null, resultEvent: { subtype: "success", is_error: true } })).toEqual({ kind: "auth", retryable: false, message: "Failed to authenticate: OAuth session expired and could not be refreshed" });
@@ -29,7 +38,7 @@ describe("classifyFailure", () => {
     for (const error of ["You've hit your session limit · resets 6pm (America/New_York)", "You've hit your 5-hour limit · resets 6pm (America/New_York)", "You've hit your weekly limit", "Credit balance is too low", "Out of credits"]) {
       expect(classifyFailure({ status: "failed", error, exitCode: 1, signal: null, reported: true })).toMatchObject({ kind: "usage_limit", retryable: false });
     }
-    expect(FAILURE_KINDS).toHaveLength(9);
+    expect(FAILURE_KINDS).toHaveLength(10);
   });
 
   it("validates fallback and retry policies", () => {

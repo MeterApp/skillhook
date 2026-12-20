@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -269,7 +269,7 @@ describe("accounts: session affinity", () => {
     await queue.shutdown();
   });
 
-  it.each(["expired", "limited"])("never switches account or runner when the session profile is %s", async (state) => {
+  it.each(["expired", "limited", "billing"])("never switches account or runner when the session profile is %s", async (state) => {
     const { paths, config, store, registry, queue, dir } = setup({ a: { runner: "claude" }, b: { runner: "claude" } }, { defaults: { accounts: { claude: ["a", "b"] }, fallback: { runners: ["codex"], on: ["not_ready", "auth", "usage_limit"] } } });
     writeSkill(paths, "pooled", "description: Pooled.\nskillhook:\n  auth: {type: none}");
     const skill = registry.get("pooled")!;
@@ -279,7 +279,7 @@ describe("accounts: session affinity", () => {
     const resumed = createResumeJob({ config, store }, { original, skill, answer: { text: "Proceed", at: new Date().toISOString() } });
     queue.enqueue(resumed);
     const done = await queue.waitFor(resumed.id, 20_000);
-    expect(done).toMatchObject({ status: "failed", runner: "claude", failure: { kind: state === "expired" ? "auth" : "usage_limit" } });
+    expect(done).toMatchObject({ status: "failed", runner: "claude", failure: { kind: state === "billing" ? "billing" : state === "expired" ? "auth" : "usage_limit" } });
     expect(done?.attempts).toBeUndefined();
     expect(done?.account === undefined || done.account === "b").toBe(true);
     await queue.shutdown();
@@ -327,6 +327,54 @@ describe("accounts: the queue picks, fails over and remembers", () => {
     expect(updates).toEqual([{ account: "b", reason: "usage" }]);
     expect(store.list({ account: "b" }).map((j) => j.id)).toEqual([job.id]);
     await queue.shutdown();
+  });
+
+  it("holds a lapsed account until reset, tries only eligible alternatives, and reports one incident", async () => {
+    const { paths, config, store, registry, queue, events, dir } = setup({ a: { runner: "claude" }, b: { runner: "claude" } }, { account_policy: { strategy: "ordered" } });
+    writeSkill(paths, "pooled", "description: Pooled.\nskillhook:\n  account: [a, b]\n  retry: {attempts: 1, on: [billing], backoff_seconds: 0}");
+    const run = (account?: string) => {
+      const job = createManualJob({ config, store }, { skill: registry.get("pooled")!, payload: {}, trigger: "cli", overrides: { account } });
+      queue.enqueue(job);
+      return queue.waitFor(job.id, 20_000);
+    };
+    const reasons: string[] = [];
+    events.on("account.updated", ({ data }) => { if (data.account === "a") reasons.push(data.reason); });
+    const marker = path.join(dir("a"), "billing");
+    writeFileSync(marker, "");
+    try {
+      expect(await run()).toMatchObject({ status: "succeeded", account: "b", attempts: [{ account: "a", failure: { kind: "billing", retryable: false } }] });
+      // The provider would accept a new job and the login is ready. The durable hold still wins.
+      rmSync(marker);
+      const states = new AccountStateStore(paths.jobsDir);
+      expect(states.get("a").last_failure?.kind).toBe("billing");
+      const next = await run();
+      expect(next).toMatchObject({ status: "succeeded", account: "b" });
+      expect(next?.attempts).toBeUndefined();
+      expect(await run("a")).toMatchObject({ status: "failed", failure: { kind: "billing", code: "billing_lapsed" } });
+      expect(reasons.filter((reason) => reason === "billing_lapsed")).toHaveLength(1);
+      states.reset("a");
+      expect(await run("a")).toMatchObject({ status: "succeeded", account: "a" });
+    } finally {
+      await queue.shutdown();
+    }
+  });
+
+  it("does not repeat a billing refusal on the same account or replay work after tool use", async () => {
+    const { paths, config, store, registry, queue, dir } = setup({ a: { runner: "claude" }, b: { runner: "claude" } }, { account_policy: { strategy: "ordered" } });
+    writeFileSync(path.join(dir("a"), "billing"), "");
+    writeSkill(paths, "pooled", "description: Pooled.\nskillhook:\n  account: [a, b]\n  retry: {attempts: 1, on: [billing], backoff_seconds: 0}");
+    try {
+      for (const acted of [false, true]) {
+        new AccountStateStore(paths.jobsDir).reset("a");
+        const job = createManualJob({ config, store }, { skill: registry.get("pooled")!, payload: acted ? "already acting" : {}, trigger: "cli", overrides: acted ? {} : { account: "a" } });
+        queue.enqueue(job);
+        const done = await queue.waitFor(job.id, 20_000);
+        expect(done).toMatchObject({ status: "failed", account: "a", failure: { kind: "billing" } });
+        expect(done?.attempts).toBeUndefined();
+      }
+    } finally {
+      await queue.shutdown();
+    }
   });
 
   it("fails over to the next account when a run hits a usage limit, and skips the limited one until it resets", async () => {
@@ -545,6 +593,31 @@ describe("accounts: the queue picks, fails over and remembers", () => {
 });
 
 describe("accounts: what serve does between jobs", () => {
+  it("recognises a recent pre-upgrade refusal once and respects an explicit reset across restarts", async () => {
+    const { paths, config, store, registry, events } = setup({ a: { runner: "claude" } });
+    writeSkill(paths, "old", "description: Old.\nskillhook:\n  account: a");
+    const job = createManualJob({ config, store }, { skill: registry.get("old")!, payload: {}, trigger: "cli" });
+    const states = new AccountStateStore(paths.jobsDir);
+    const message = "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due";
+    store.update(job.id, { status: "failed", account: "a", failure: { kind: "unknown", retryable: false, message } });
+    states.update("a", { last_job: job.id, last_used_at: new Date().toISOString() });
+    const readiness = new ReadinessCache({ config: () => config, env: () => ENV, ttlMs: () => 60_000 });
+    const updates: string[] = [];
+    events.on("account.updated", ({ data }) => { updates.push(data.reason); });
+    const watch = new AccountWatch({ config, paths, events, logger: silentLogger, readiness, registry, store, secrets: () => ({}), baseEnv: () => ENV });
+    for (const reset of [false, false, true]) {
+      if (reset) states.reset("a");
+      watch.start();
+      try {
+        expect(states.get("a").last_failure?.kind).toBe(reset ? undefined : "billing");
+        await readiness.get("claude", { account: getAccount(config, paths.home, "a")! });
+      } finally {
+        watch.stop();
+      }
+    }
+    expect(updates).toEqual(["billing_lapsed"]);
+  });
+
   it("checks every account at start and notifies on the desktop when one stops working (opt-in)", async () => {
     const { paths, config, store, registry, dir } = setup({ a: { runner: "claude" } }, { account_policy: { notify: "desktop" } });
     writeFileSync(path.join(dir("a"), "expired"), "");

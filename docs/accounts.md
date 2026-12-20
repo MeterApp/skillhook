@@ -99,19 +99,19 @@ Before a job runs, the queue goes through the pool:
 
    Picks happen one at a time. The chosen account is reserved for the job at once (`last_picked_at` in
    `jobs/.accounts.json`), so jobs that start together go to different accounts. The rotation survives a restart.
-2. **Skip** accounts that are disabled, limited until a reset that has not come yet, not defined, or that fail the
+2. **Skip** accounts that are disabled, blocked for billing, limited until a reset that has not come yet, not defined, or that fail the
    readiness check: not logged in, login expired, token missing, CLI not installed. The check is cached for
    `health.readiness_cache_seconds`.
 3. **Run** as the first account left. The job records `account`, and `runner_reason` lists the skipped accounts.
    When that account is in the second tier (every account with more left was skipped), a skill whose `task:` or
    `fallback:` allows `near_limit` first asks its next runner: if that one has an account with usage left, the job
    runs there instead ([below](#which-runner-for-which-work)).
-4. **Fail over.** When the run fails for an account reason (`auth`, `usage_limit`) before the agent produced anything,
+4. **Fail over.** When the run fails for an account reason (`auth`, `billing`, `usage_limit`) before the agent produced anything,
    the pool's next usable account runs the same job. The failed run stays in `attempts` with its account. Turn this
    off with `account_policy.failover: false`. Only after that does `retry:` (same account) or `fallback:` (another
    runner) apply.
 5. **No account left?** The job fails at once and its error gives every account's reason. Its `failure.kind` is
-   `usage_limit` when they are all limited, otherwise `auth`. A `fallback:` with `on: [not_ready]` still takes over.
+   `billing` when all subscriptions have lapsed, `usage_limit` when all accounts are limited, otherwise `auth`. A `fallback:` with `on: [not_ready]` still takes over.
 
 A human answer that resumes an existing Claude or Codex session stays on the account that created that session,
 even if the skill or global pool changed. It never fails over to another account or runner. If the profile is logged
@@ -124,6 +124,11 @@ unknown session profile fails safely, with the answer retained, instead of openi
 The queue writes it to `jobs/.accounts.json` (`accounts reset <name>` forgets it):
 
 - **When the pool last picked it, when it was last used, and when it last succeeded.**
+- **A billing hold.** When Claude Code explicitly refuses to use a named subscription, the account has
+  **0% available**. Skillhook skips it even if login checks succeed or quota resets. At startup it also checks
+  the account's latest job from the last 24 hours for this refusal recorded as `unknown` by an older version.
+  A hold persists through restarts. After paying or renewing, run `skillhook accounts reset <name>` on the machine.
+  The next eligible job can use it again. A new refusal puts it back on hold.
 - **A usage limit.** The account is skipped until the limit resets. The reset time is taken from the first of these
   that gives one:
   1. Claude Code's own `rate_limit_event` with a rejected window.
@@ -269,6 +274,7 @@ Each account lists its problems in `attention`, each with a level and the comman
 | `login_expired` | fail | Claude Code says `Login: Expired` | `skillhook accounts login <name>` |
 | `missing_secret` | fail | the token or key is not in `.env` | `accounts login <name> --token` / `secret set …` |
 | `not_installed` | fail | `claude` / `codex` not found | install it, or `runners.<runner>.command` |
+| `billing_lapsed` | fail | subscription lapsed or payment past due, no available capacity | fix billing, then `skillhook accounts reset <name>` |
 | `auth_failed` | fail | a run failed to authenticate in the last 24 h and none succeeded since | `skillhook accounts login <name>` |
 | `limited` | warn | a usage limit; skipped until it resets | wait, or `accounts reset <name>` |
 | `usage_high` | warn | a window at or above `usage_warn_percent` | — |
@@ -290,7 +296,7 @@ These problems show up in several places:
   `skill <name> account` row for a skill that names a wrong account.
 - **The event bus** (`GET /events`) carries two account events:
   - `account.changed`: an account became usable or stopped being usable;
-  - `account.updated`: it was `limited`, it `recovered`, it had `auth_failed`, or its `usage` was read (by a probe, or from a Claude Code run).
+  - `account.updated`: its subscription was refused (`billing_lapsed`), it was `limited`, it `recovered`, it had `auth_failed`, or its `usage` was read (by a probe, or from a Claude Code run).
 
   `serve` checks every account once when it starts, so a logged-out account is reported before a job trips over it.
   It also logs `account needs attention` with the fix.
@@ -312,7 +318,7 @@ These problems show up in several places:
 | `accounts logout <name>` | `claude auth logout` / `codex logout` for that directory. |
 | `accounts default <name>… [--runner R]` · `accounts default --clear --runner R` | The account or pool a runner uses when a skill names none. |
 | `accounts enable\|disable <name>` | Takes an account out of every pool for a while. |
-| `accounts reset <name>` | Forgets a remembered limit or failed login. |
+| `accounts reset <name>` | Clears a billing hold, remembered limit or failed login. |
 | `accounts discover [--add]` | Finds logins already on the machine (`~/.claude`, `~/.codex`, `~/.claude-*`, `~/.codex-*`, each skill's `claude.config_dir`, `CLAUDE_CONFIG_DIR` / `CODEX_HOME` in `.env`), shows who each one is, and registers the new ones. |
 | `accounts sync [name]` | Links what the shared directory gained since (`share_from`). |
 | `accounts exec <name> -- <command…>` | Runs any command as the account. A job's `resume_command` uses it: `skillhook accounts exec work -- claude --resume <id>`. |

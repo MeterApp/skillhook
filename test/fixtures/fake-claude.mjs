@@ -228,7 +228,7 @@ if (process.env.FAKE_CLAUDE_FAIL) {
   out({ type: "result", subtype: "error", is_error: true, result: process.env.FAKE_CLAUDE_FAIL, session_id: sessionId, total_cost_usd: 0, num_turns: 1, duration_ms: 5 });
   process.exit(1);
 }
-const failKind = process.env.FAKE_CLAUDE_FAIL_KIND ?? (stateFile("logged-out") !== undefined || stateFile("expired") !== undefined || tokenRefused() ? "auth" : stateFile("limited") !== undefined ? "limited" : undefined);
+const failKind = process.env.FAKE_CLAUDE_FAIL_KIND ?? (stateFile("logged-out") !== undefined || stateFile("expired") !== undefined || tokenRefused() ? "auth" : stateFile("limited") !== undefined ? "limited" : stateFile("billing") !== undefined ? "billing" : undefined);
 if (failKind === "limited") {
   // A limited account, as the real CLI reports it: a rejected window on the rate-limit notice, then the error result.
   const resetsAt = Math.floor(Date.now() / 1000) + 7200;
@@ -240,6 +240,7 @@ if (failKind === "limited") {
 if (failKind) {
   // Captured shapes: the real CLI reports an auth failure as `subtype: success` with `is_error: true`.
   const canned = {
+    billing: { subtype: "success", result: "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly)" },
     auth: { subtype: "success", result: "Failed to authenticate: OAuth session expired and could not be refreshed" },
     session_limit: { subtype: "success", result: "You've hit your session limit · resets 6pm (America/New_York)" },
     usage_limit: { subtype: "success", result: "You've hit your usage limit. Your limit will reset at 3pm (UTC)." },
@@ -247,9 +248,9 @@ if (failKind) {
     max_turns: { subtype: "error_max_turns", result: "Reached max turns (1)" },
     budget: { subtype: "error_max_budget_usd", result: "Reached max budget ($0.01)" },
   }[failKind] ?? { subtype: "success", result: `simulated ${failKind} failure` };
-  if (failKind === "session_limit") {
+  if (failKind === "session_limit" || failKind === "billing") {
     if (prompt.includes("already acting")) out({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: {} }] } });
-    out({ type: "assistant", is_api_error_message: true, error: "rate_limit", message: { model: "<synthetic>", content: [{ type: "text", text: canned.result }] } });
+    out({ type: "assistant", is_api_error_message: true, error: failKind === "billing" ? "billing_error" : "rate_limit", message: { model: "<synthetic>", content: [{ type: "text", text: canned.result }] } });
   }
   out({ type: "result", is_error: true, ...canned, session_id: sessionId, total_cost_usd: 0, num_turns: 1, duration_ms: 5 });
   process.exit(1);

@@ -931,6 +931,17 @@ export function createServer(deps: ServerDeps): Server {
       const runners = await deps.readiness.all({ refresh: url.searchParams.get("refresh") === "1" });
       return send(res, 200, { runners, default_runner: config.defaults.runner });
     }
+    if (segments[0] === "accounts" && segments.length === 3 && segments[2] === "reset") {
+      requireAdmin(headers, req, viaProxy, ip);
+      if (method !== "POST") throw new HttpError(405, "method_not_allowed", "use POST");
+      const account = segments[1]!;
+      if (!Object.hasOwn(config.accounts, account)) throw new HttpError(404, "account_not_found", `no account "${account}"`);
+      const states = new AccountStateStore(deps.paths.jobsDir);
+      const before = states.get(account);
+      const state = states.reset(account);
+      if (before.last_failure || before.limited_until) deps.events?.emit("account.updated", { account, reason: "recovered", state });
+      return send(res, 200, { ok: true, account });
+    }
     if (segments[0] === "accounts" && segments.length === 1) {
       requireAdmin(headers, req, viaProxy, ip);
       if (method !== "GET") throw new HttpError(405, "method_not_allowed", "use GET");

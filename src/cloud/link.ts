@@ -6,7 +6,7 @@
 import { createHash, randomInt, randomUUID } from "node:crypto";
 import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { safeEqual } from "../auth.js";
-import { listAccounts } from "../accounts.js";
+import { AccountStateStore, billingLapsed, listAccounts } from "../accounts.js";
 import type { Config } from "../config.js";
 import { readDeliveryBody, type DeliveryLog } from "../delivery-log.js";
 import { upsertEnvVar, type Secrets } from "../env.js";
@@ -132,6 +132,10 @@ function loginNews(event: SkillhookEvent): boolean {
   if (event.type === "job.updated") {
     const { job, fields } = event.data as EventMap["job.updated"];
     return fields.includes("runner_reason") && claudeLoginFallback(job);
+  }
+  if (event.type === "account.updated") {
+    const { reason } = event.data as EventMap["account.updated"];
+    return reason === "billing_lapsed" || reason === "recovered";
   }
   if (event.type === "runners.changed" || event.type === "account.changed") {
     const { readiness, previous } = event.data as EventMap["runners.changed" | "account.changed"];
@@ -689,6 +693,13 @@ export class CloudLink {
       // Nothing else checks the runners until a job starts; their first readiness becomes runners.changed events, which
       // is how the dashboard learns whether claude and codex are installed and signed in.
       void this.deps.readiness?.all().catch((error: unknown) => this.deps.logger.warn("runner readiness check for the cloud failed", { error: errorMessage(error) }));
+      // A hold or reset can happen while disconnected. Reconcile persisted state independently of login readiness.
+      const states = new AccountStateStore(this.deps.paths.jobsDir).all();
+      for (const account of Object.keys(this.deps.config.accounts)) {
+        const state = states[account];
+        if (!state?.last_used_at) continue;
+        this.outbox.append(machineId, "account.updated", this.prepare({ type: "account.updated", seq: 0, at: nowIso(), data: { account, reason: billingLapsed(state) ? "billing_lapsed" : "usage", state } }));
+      }
       // The same for the accounts of `skillhook accounts`: their first readiness becomes account.changed events.
       const readiness = this.deps.readiness;
       if (readiness) {

@@ -256,6 +256,8 @@ export interface AccountState {
   last_picked_at?: string;
   last_used_at?: string;
   last_job?: string;
+  /** An explicit reset acknowledges this job even if an older daemon classified it as unknown. */
+  reset_job?: string;
   last_success_at?: string;
   last_failure?: { kind: FailureKind; at: string; job?: string; message?: string };
   /** Skipped by pools until then: a usage limit was hit (reset time from the CLI's message, the usage API or the cooldown). */
@@ -301,12 +303,27 @@ export class AccountStateStore {
     return states[name];
   }
 
+  reset(name: string): AccountState {
+    return this.update(name, { reset_job: this.get(name).last_job, limited_until: undefined, limited_reason: undefined, last_failure: undefined });
+  }
+
   remove(name: string): void {
     const states = this.all();
     if (!Object.hasOwn(states, name)) return;
     delete states[name];
     writeJsonFile(this.file, states);
   }
+}
+
+/** A provider billing refusal survives login checks, limit resets and other jobs already in flight. */
+export function billingLapsed(state: AccountState | undefined): boolean {
+  return state?.last_failure?.kind === "billing";
+}
+
+export const BILLING_DETAIL = "Subscription lapsed or payment past due (0% available)";
+
+export function billingFix(name: string): string {
+  return `Renew or fix payment, then run skillhook accounts reset ${name}`;
 }
 
 /** Is the account skipped for now because it hit a limit? */
@@ -374,7 +391,7 @@ export function orderPool(names: string[], states: AccountStates, strategy: Conf
   const indexed = names.map((name, index) => {
     const state = states[name];
     const used = peakUsage(state, now) ?? 0;
-    return { name, index, state, used, tier: isLimited(state, now) ? 2 : used >= avoid ? 1 : 0, running: options.inFlight?.[name] ?? 0 };
+    return { name, index, state, used, tier: billingLapsed(state) || isLimited(state, now) ? 2 : used >= avoid ? 1 : 0, running: options.inFlight?.[name] ?? 0 };
   });
   indexed.sort((a, b) => {
     if (a.tier !== b.tier) return a.tier - b.tier;
@@ -468,7 +485,7 @@ export function stateAfterRun(input: { jobId: string; ok: boolean; failure?: { k
   const at = input.at ?? nowIso();
   if (input.ok) return { last_used_at: at, last_job: input.jobId, last_success_at: at, limited_until: undefined, limited_reason: undefined };
   const patch: Partial<Record<keyof AccountState, unknown>> = { last_used_at: at, last_job: input.jobId };
-  if (input.failure && (input.failure.kind === "auth" || input.failure.kind === "usage_limit")) {
+  if (input.failure && (input.failure.kind === "auth" || input.failure.kind === "billing" || input.failure.kind === "usage_limit")) {
     patch.last_failure = { kind: input.failure.kind, at, job: input.jobId, ...(input.failure.message ? { message: input.failure.message } : {}) };
   }
   if (input.failure?.kind === "usage_limit") {

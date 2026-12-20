@@ -4,7 +4,7 @@
 // `collectAccounts` answers `skillhook accounts`, `GET /accounts`, the MCP tool `list_accounts` and the health report.
 import { probeAccountMcp, type AccountMcp } from "./account-mcp.js";
 import { probeAccount } from "./account-probe.js";
-import { AccountStateStore, defaultLoginDir, isLimited, listAccounts, peakUsage, poolFor, refNames, windowUsed, type AccountIdentity, type AccountKind, type AccountRunner, type AccountState, type AccountUsage, type ResolvedAccount } from "./accounts.js";
+import { AccountStateStore, BILLING_DETAIL, billingFix, billingLapsed, defaultLoginDir, isLimited, listAccounts, peakUsage, poolFor, refNames, windowUsed, type AccountIdentity, type AccountKind, type AccountRunner, type AccountState, type AccountUsage, type ResolvedAccount } from "./accounts.js";
 import type { Config, RunnerName } from "./config.js";
 import type { Secrets } from "./env.js";
 import type { Events } from "./events.js";
@@ -15,11 +15,11 @@ import { withAccountEnv } from "./accounts.js";
 import type { Skill } from "./skills.js";
 import { displayPath, errorMessage, nowIso } from "./util.js";
 
-export type AccountStatus = "ready" | "limited" | "expired" | "needs_login" | "missing_secret" | "not_installed" | "disabled" | "unknown";
+export type AccountStatus = "ready" | "billing_lapsed" | "limited" | "expired" | "needs_login" | "missing_secret" | "not_installed" | "disabled" | "unknown";
 
 export interface AccountAttention {
   level: "fail" | "warn" | "info";
-  code: "disabled" | "not_installed" | "login_expired" | "not_logged_in" | "missing_secret" | "dir_missing" | "limited" | "usage_high" | "auth_failed" | "duplicate_login" | "unused" | "probe_failed" | "mcp_needs_auth" | "mcp_failed" | "mcp_missing";
+  code: "billing_lapsed" | "disabled" | "not_installed" | "login_expired" | "not_logged_in" | "missing_secret" | "dir_missing" | "limited" | "usage_high" | "auth_failed" | "duplicate_login" | "unused" | "probe_failed" | "mcp_needs_auth" | "mcp_failed" | "mcp_missing";
   message: string;
   /** The command that fixes it. */
   fix?: string;
@@ -126,6 +126,7 @@ export function accountAttention(account: ResolvedAccount, readiness: RunnerRead
   const now = context.now ?? Date.now();
   const login = `skillhook accounts login ${account.name}`;
   const out: AccountAttention[] = [];
+  if (!account.disabled && billingLapsed(state)) return [{ level: "fail", code: "billing_lapsed", message: BILLING_DETAIL, fix: billingFix(account.name) }];
   if (account.disabled) out.push({ level: "info", code: "disabled", message: "disabled: no run uses it", fix: `skillhook accounts enable ${account.name}` });
   else if (!readiness.found) out.push({ level: "fail", code: "not_installed", message: readiness.detail, ...(readiness.hint ? { fix: readiness.hint } : {}) });
   else if (!readiness.ready) {
@@ -189,6 +190,7 @@ function comparable(mcp: AccountMcp | undefined): string[] | undefined {
 
 function statusOf(account: ResolvedAccount, readiness: RunnerReadiness, state: AccountState): AccountStatus {
   if (account.disabled) return "disabled";
+  if (billingLapsed(state)) return "billing_lapsed";
   if (!readiness.found) return "not_installed";
   if (!readiness.ready) return readiness.expired ? "expired" : account.kind !== "login" ? "missing_secret" : "needs_login";
   if (isLimited(state)) return "limited";
@@ -228,8 +230,10 @@ export async function collectAccounts(input: CollectAccountsInput): Promise<Acco
         readiness = { runner: account.runner, account: account.name, found: false, authenticated: false, detail: errorMessage(error), ready: false, checked_at: nowIso() };
       }
       let state = input.states.get(account.name);
-      if (input.usage && readiness.ready && account.kind !== "api_key") {
+      if (input.usage && !billingLapsed(state) && readiness.ready && account.kind !== "api_key") {
         const report = await probeAccount(account, { command: config.runners[account.runner].command, env: withAccountEnv(input.baseEnv, account, input.secrets), timeoutMs: input.timeoutMs });
+        state = input.states.get(account.name);
+        if (billingLapsed(state)) return { account, readiness, state };
         if (report.ok) {
           const patch: Partial<Record<keyof AccountState, unknown>> = { identity: { ...state.identity, ...report.identity } };
           if (report.usage) patch.usage = report.usage;
@@ -272,7 +276,7 @@ export async function collectAccounts(input: CollectAccountsInput): Promise<Acco
   const baselines = new Map<AccountRunner, string[] | undefined>();
   if (input.mcp) {
     const probeMcp = (runner: AccountRunner, env: Record<string, string>) => probeAccountMcp({ runner }, { command: config.runners[runner].command, env, timeoutMs: input.timeoutMs });
-    const probed = views.filter(({ account, readiness }) => !account.disabled && account.kind !== "api_key" && readiness.ready);
+    const probed = views.filter(({ account, readiness, state }) => !billingLapsed(state) && !account.disabled && account.kind !== "api_key" && readiness.ready);
     const runners = [...new Set(probed.filter(({ account }) => account.dir !== ownDir(account.runner)).map(({ account }) => account.runner))];
     await Promise.all([
       ...probed.map(async ({ account }) => mcp.set(account.name, await probeMcp(account.runner, withAccountEnv(input.baseEnv, account, input.secrets)))),
@@ -305,10 +309,10 @@ export async function collectAccounts(input: CollectAccountsInput): Promise<Acco
       disabled: account.disabled,
       status,
       ready: status === "ready",
-      detail: status === "limited" ? `limited until ${state.limited_until}` : readiness.detail,
+      detail: status === "billing_lapsed" ? BILLING_DETAIL : status === "limited" ? `limited until ${state.limited_until}` : readiness.detail,
       ...(identity ? { identity } : {}),
-      ...(state.usage ? { usage: state.usage } : {}),
-      ...(state.limited_until && isLimited(state, now) ? { limited_until: state.limited_until, ...(state.limited_reason ? { limited_reason: state.limited_reason } : {}) } : {}),
+      ...(!billingLapsed(state) && state.usage ? { usage: state.usage } : {}),
+      ...(!billingLapsed(state) && state.limited_until && isLimited(state, now) ? { limited_until: state.limited_until, ...(state.limited_reason ? { limited_reason: state.limited_reason } : {}) } : {}),
       ...(state.last_used_at ? { last_used_at: state.last_used_at } : {}),
       ...(state.last_success_at ? { last_success_at: state.last_success_at } : {}),
       ...(state.last_failure ? { last_failure: state.last_failure } : {}),
@@ -353,7 +357,7 @@ export function nextResetText(usage: AccountUsage | undefined, now = Date.now())
   return first ? `${first.label} ${untilText(first.resets_at, now)}` : "";
 }
 
-export const STATUS_TEXT: Record<AccountStatus, string> = { ready: "ready", limited: "limited", expired: "expired", needs_login: "needs login", missing_secret: "no token", not_installed: "not installed", disabled: "disabled", unknown: "?" };
+export const STATUS_TEXT: Record<AccountStatus, string> = { ready: "ready", billing_lapsed: "subscription lapsed", limited: "limited", expired: "expired", needs_login: "needs login", missing_secret: "no token", not_installed: "not installed", disabled: "disabled", unknown: "?" };
 
 export function describeAccountDir(view: Pick<AccountView, "kind" | "dir" | "default_dir" | "secret_env">): string {
   if (view.kind !== "login") return view.secret_env ?? "";

@@ -17,7 +17,7 @@ import { jobOutcome } from "./response.js";
 import { resolveRunSettings } from "./run.js";
 import { probeAccountMcp } from "./account-mcp.js";
 import { accountAttention } from "./account-report.js";
-import { AccountStateStore, listAccounts, poolFor, refNames, withAccountEnv } from "./accounts.js";
+import { AccountStateStore, billingLapsed, listAccounts, poolFor, refNames, withAccountEnv } from "./accounts.js";
 import { checkAccountReadiness, CLAUDE_TOKEN_REFUSED, claudeLoginWorks, claudeMethod } from "./readiness.js";
 import { skillEnvNames } from "./skills.js";
 import { checkEnv, missingEnvNames, secretSetFix } from "./env-check.js";
@@ -407,7 +407,7 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
       const attention = accountAttention(account, readiness, state, config, { skills, defaultFor });
       const worst = attention.find((a) => a.level === "fail") ?? attention.find((a) => a.level === "warn");
       const who = readiness.identity?.email ?? state.identity?.email;
-      const data = { account: account.name, runner: account.runner, kind: account.kind, dir: account.dir, ready: readiness.ready, expired: readiness.expired ?? false, email: who ?? null, plan: state.identity?.plan ?? null, limited_until: state.limited_until ?? null, skills, attention: attention.map((a) => a.code) };
+      const data = { account: account.name, runner: account.runner, kind: account.kind, dir: account.dir, ready: readiness.ready && !billingLapsed(state), expired: readiness.expired ?? false, email: who ?? null, plan: state.identity?.plan ?? null, limited_until: state.limited_until ?? null, skills, attention: attention.map((a) => a.code) };
       const used = skills.length ? ` (${skills.length} skill(s): ${skills.join(", ")})` : defaultFor.length ? ` (default for ${defaultFor.join(", ")})` : "";
       if (account.disabled) check("runners", `account ${account.name}`, "skip", `disabled${used}`, `skillhook accounts enable ${account.name}`, data);
       else if (worst) check("runners", `account ${account.name}`, worst.level === "fail" ? "fail" : "warn", `${worst.message}${used}`, worst.fix, data);
@@ -416,7 +416,7 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
     // Each account's own MCP servers, connectors and plugins (its configuration directory); the machine's own login is
     // the `claude mcp` / `codex mcp` rows below.
     if (deep) {
-      const probed = results.filter(({ account, readiness }) => readiness.ready && !account.disabled && account.kind !== "api_key" && !account.defaultDir);
+      const probed = results.filter(({ account, readiness }) => readiness.ready && !billingLapsed(states[account.name]) && !account.disabled && account.kind !== "api_key" && !account.defaultDir);
       const listings = await Promise.all(probed.map(async ({ account }) => ({ account, mcp: await probeAccountMcp(account, { command: config.runners[account.runner].command, env: withAccountEnv(probeEnv, account, secrets), timeoutMs }) })));
       for (const { account, mcp } of listings) {
         const as = `skillhook accounts exec ${account.name} --`;

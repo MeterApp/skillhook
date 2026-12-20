@@ -1,10 +1,10 @@
 // Why a run failed, in one word: text heuristics over what the CLIs print, pinned by their captured real lines in the
 // tests. The kind never changes a job's `status`; it tells operators (and the fallback/retry policy) whether the failure
-// was the account (auth, usage_limit, budget), the moment (rate_limit, crash) or the run itself (max_turns, timeout).
+// was the account (auth, billing, usage_limit, budget), the moment (rate_limit, crash) or the run itself (max_turns, timeout).
 import { z } from "zod";
 
-export type FailureKind = "auth" | "usage_limit" | "rate_limit" | "budget" | "max_turns" | "not_found" | "timeout" | "crash" | "unknown";
-export const FAILURE_KINDS: FailureKind[] = ["auth", "usage_limit", "rate_limit", "budget", "max_turns", "not_found", "timeout", "crash", "unknown"];
+export type FailureKind = "auth" | "billing" | "usage_limit" | "rate_limit" | "budget" | "max_turns" | "not_found" | "timeout" | "crash" | "unknown";
+export const FAILURE_KINDS: FailureKind[] = ["auth", "billing", "usage_limit", "rate_limit", "budget", "max_turns", "not_found", "timeout", "crash", "unknown"];
 export const FailureKindSchema = z.enum(FAILURE_KINDS as [FailureKind, ...FailureKind[]]);
 
 export interface JobFailure {
@@ -75,6 +75,10 @@ export interface ClassifyInput {
   reported?: boolean;
 }
 
+export function claudeBillingRefusal(message: unknown): boolean {
+  return typeof message === "string" && /^(?:api error: )?claude code (?:can['’]t|cannot) use your claude subscription\b/i.test(message.trimStart());
+}
+
 export function classifyFailure(input: ClassifyInput): JobFailure {
   const message = (input.error ?? "").split("\n")[0]?.trim().slice(0, 300) || undefined;
   const subtype = typeof input.resultEvent?.subtype === "string" ? input.resultEvent.subtype : undefined;
@@ -83,6 +87,9 @@ export function classifyFailure(input: ClassifyInput): JobFailure {
   if (input.status === "timed_out") return done("timeout");
   if (input.spawnFailed) return done("not_found");
   if (subtype && CLAUDE_SUBTYPES[subtype]) return done(CLAUDE_SUBTYPES[subtype]!);
+  // Only a provider refusal in Claude's error result can put a login on hold. A skill might itself be
+  // investigating a failed payment, or stderr might quote a different service's billing error.
+  if (input.resultEvent?.is_error === true && claudeBillingRefusal(input.resultEvent.result)) return done("billing");
   // Codex's primary provider failure can be capacity while unrelated MCP stderr mentions OAuth.
   // Only the explicit primary message wins here: an auth denial with incidental capacity stderr stays auth.
   if ((input.error ?? "").trim().toLowerCase().startsWith("selected model is at capacity.")) return done("rate_limit");

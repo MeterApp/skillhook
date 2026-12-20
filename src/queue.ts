@@ -14,7 +14,7 @@ import type { ManagedSkills } from "./cloud/managed.js";
 import { assertProjectCommit, assertProjectDefinition, refreshProject, refreshProjectDir, webhookPolicy } from "./project-refresh.js";
 import { answerQuestion, readTimeline, type JobAnswer, type JobQuestion, type ProgressEntry } from "./progress.js";
 import { deriveOutcome, resolveJobResponse } from "./response.js";
-import { AccountStateStore, getAccount, isLimited, nearLimitWindows, orderPool, poolFor, stateAfterRun, taskTargets, usageFromRun, usageMoved, type AccountState, type RunnerTarget } from "./accounts.js";
+import { AccountStateStore, BILLING_DETAIL, billingLapsed, getAccount, isLimited, nearLimitWindows, orderPool, poolFor, stateAfterRun, taskTargets, usageFromRun, usageMoved, type AccountState, type RunnerTarget } from "./accounts.js";
 import type { ReadinessCache, RunnerReadiness } from "./readiness.js";
 import { researchContext } from "./cloud/research.js";
 import { projectName } from "./follow-up.js";
@@ -66,6 +66,7 @@ interface PoolVerdict {
   near?: string;
   /** One line per account that was skipped. */
   skipped: string[];
+  allBilling?: boolean;
   /** Every account was unusable for an account reason (logged out, limited, missing). */
   readiness?: RunnerReadiness;
 }
@@ -463,6 +464,7 @@ export class JobQueue extends EventEmitter {
     const inFlight: Record<string, number> = {};
     for (const [id, name] of this.accountOf) if (id !== jobId && name !== "__proto__") inFlight[name] = (inFlight[name] ?? 0) + 1;
     const skipped: string[] = [];
+    let lapsed = 0;
     let readiness: RunnerReadiness | undefined;
     for (const name of orderPool(pool, states, config.account_policy.strategy, { inFlight, avoidPercent: config.account_policy.usage_avoid_percent })) {
       if (exclude.has(name)) continue;
@@ -473,6 +475,11 @@ export class JobQueue extends EventEmitter {
       }
       if (account.disabled) {
         skipped.push(`${name}: disabled`);
+        continue;
+      }
+      if (billingLapsed(states[name])) {
+        skipped.push(`${name}: ${BILLING_DETAIL}`);
+        lapsed++;
         continue;
       }
       if (isLimited(states[name])) {
@@ -495,7 +502,7 @@ export class JobQueue extends EventEmitter {
       if (readiness.ready) return chosen();
       skipped.push(`${name}: ${readiness.detail}${readiness.hint ? ` (${readiness.hint})` : ""}`);
     }
-    return { skipped, ...(readiness ? { readiness } : {}) };
+    return { skipped, allBilling: lapsed > 0 && lapsed === skipped.length, ...(readiness ? { readiness } : {}) };
   }
 
   /**
@@ -533,6 +540,7 @@ export class JobQueue extends EventEmitter {
     if (!job.account) return;
     try {
       const before = this.accountStates.get(job.account);
+      if (billingLapsed(before)) return;
       const patch = usageFromRun(before, rateLimits);
       if (!usageMoved(before.usage, patch.usage as AccountState["usage"])) return;
       const state = this.accountStates.update(job.account, patch);
@@ -547,13 +555,15 @@ export class JobQueue extends EventEmitter {
     if (!job.account) return;
     try {
       const before: AccountState = this.accountStates.get(job.account);
+      // A concurrent attempt may finish after the first refusal. Only an operator reset releases the hold.
+      if (billingLapsed(before)) return;
       const ok = attempt.status === "succeeded";
       const failure = attempt.failure && (attempt.status === "failed" || attempt.status === "timed_out") ? attempt.failure : undefined;
       const usage = usageFromRun(before, attempt.rateLimits);
       const state = this.accountStates.update(job.account, { ...stateAfterRun({ jobId: job.id, ok, failure, cooldownMinutes: this.deps.config.account_policy.limited_cooldown_minutes, rateLimits: attempt.rateLimits }), ...usage });
       // A run's windows are news too: for a `claude setup-token` account they are the only reading there is. Not twice,
       // though: the notice the run printed a moment ago already said the same figures (noteUsage).
-      const reason = failure?.kind === "usage_limit" ? "limited" : failure?.kind === "auth" ? "auth_failed" : ok && (before.limited_until || before.last_failure) ? "recovered" : usage.usage && (usageMoved(before.usage, usage.usage as AccountState["usage"]) || !(Date.now() - Date.parse(before.usage?.fetched_at ?? "") < USAGE_NEWS_MS)) ? "usage" : undefined;
+      const reason = failure?.kind === "billing" ? "billing_lapsed" : failure?.kind === "usage_limit" ? "limited" : failure?.kind === "auth" ? "auth_failed" : ok && (before.limited_until || before.last_failure) ? "recovered" : usage.usage && (usageMoved(before.usage, usage.usage as AccountState["usage"]) || !(Date.now() - Date.parse(before.usage?.fetched_at ?? "") < USAGE_NEWS_MS)) ? "usage" : undefined;
       if (ok && before.last_failure) this.accountStates.update(job.account, { last_failure: undefined });
       if (reason) {
         if (reason !== "usage") this.deps.logger.warn(`account ${reason.replace("_", " ")}`, { job: job.id, account: job.account, ...(state.limited_until ? { until: state.limited_until } : {}) });
@@ -696,7 +706,7 @@ export class JobQueue extends EventEmitter {
         const alternative = !sessionResume && policy.on.includes("not_ready") ? await this.firstReady(job.id, policy.runners, tried, skill) : undefined;
         if (!alternative) {
           const limited = verdict.skipped.length > 0 && verdict.skipped.every((line) => line.includes("usage limit until"));
-          this.finish(running.job, { status: "failed", started_at: nowIso(), error: why, failure: { kind: limited ? "usage_limit" : verdict.readiness && !verdict.readiness.found ? "not_found" : "auth", retryable: false, message: why } });
+          this.finish(running.job, { status: "failed", started_at: nowIso(), error: why, failure: verdict.allBilling ? { kind: "billing", code: "billing_lapsed", retryable: false, message: why } : { kind: limited ? "usage_limit" : verdict.readiness && !verdict.readiness.found ? "not_found" : "auth", retryable: false, message: why } });
           return;
         }
         logger.warn("no usable account; using the fallback", { job: job.id, skill: job.skill, runner: running.job.runner, fallback: alternative.runner, account: alternative.account, detail: why });
@@ -738,10 +748,10 @@ export class JobQueue extends EventEmitter {
         const account = running.job.account ? getAccount(config, path.dirname(store.jobsDir), running.job.account) : undefined;
         if (kind === "auth") this.deps.readiness?.invalidate(running.job.runner, account ? { account } : { claudeConfigDir: claudeConfigDir(skill) });
         // An account problem is the account's, not the skill's: the pool's next account tries first (same runner, same prompt).
-        const accountPool = !sessionResume && running.job.account && config.account_policy.failover && (kind === "auth" || kind === "usage_limit") ? poolFor(skill, config, running.job.runner, job.account_requested) : [];
+        const accountPool = !sessionResume && running.job.account && config.account_policy.failover && (kind === "auth" || kind === "billing" || kind === "usage_limit") ? poolFor(skill, config, running.job.runner, job.account_requested) : [];
         const nextAccount = accountPool.length > 1 ? (await this.pickAccount(job.id, accountPool, triedAccounts)).account : undefined;
-        const sameRunner = !nextAccount && retriesLeft > 0 && retryOn.includes(kind);
-        const alternative = !sessionResume && !nextAccount && !sameRunner && (policy.on as string[]).includes(kind) ? await this.firstReady(job.id, policy.runners, tried, skill) : undefined;
+        const sameRunner = !nextAccount && kind !== "billing" && retriesLeft > 0 && retryOn.includes(kind);
+        const alternative = !sessionResume && !nextAccount && !sameRunner && (policy.on as string[]).includes(kind === "billing" ? "usage_limit" : kind) ? await this.firstReady(job.id, policy.runners, tried, skill) : undefined;
         if (nextAccount || sameRunner || alternative) {
           attempts.push({ runner: running.job.runner, ...(running.job.account ? { account: running.job.account } : {}), started_at: attempt.startedAt, finished_at: nowIso(), status: attempt.status, ...(attempt.error ? { error: attempt.error } : {}), failure: attempt.failure });
           const fields: (keyof JobRecord)[] = ["attempts"];
@@ -800,6 +810,11 @@ export class JobQueue extends EventEmitter {
       if (running.cancelled || this.stopping) {
         const status = this.stopping ? "interrupted" : "cancelled";
         return { status, patch: { status, error: "Stopped before the runner started" }, producedOutput: false, startedAt };
+      }
+      // Recheck after async preparation and retry backoff. Another job may have quarantined this account.
+      if (job.account && billingLapsed(this.accountStates.get(job.account))) {
+        const message = `${job.account}: ${BILLING_DETAIL}`;
+        return fail(message, { kind: "billing", code: "billing_lapsed", retryable: false, message });
       }
       if (running.project) assertProjectCommit(running.project.dir, running.project.commit);
       prepared = prepareRun({ skill, config, research, secrets: this.deps.secrets(), fileSecrets, store, job, event: store.readEvent(job.id), cwd: running.workspace?.cwd ?? job.cwd, processEnv: this.deps.processEnv });

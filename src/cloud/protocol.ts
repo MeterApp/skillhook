@@ -45,7 +45,7 @@ export const JOB_STATUSES = ["queued", "running", "succeeded", "failed", "timed_
 export const JOB_OUTCOMES = ["completed", "partial", "needs_human", "nothing_to_do", "failed", "unknown"] as const;
 export const TRIGGERS = ["webhook", "cli", "mcp", "api", "schedule", "replay", "test", "resume"] as const;
 export const DELIVERY_OUTCOMES = ["accepted", "duplicate", "in_flight", "skipped", "rejected", "challenge", "error"] as const;
-export const FAILURE_KINDS = ["auth", "usage_limit", "rate_limit", "budget", "max_turns", "not_found", "timeout", "crash", "unknown"] as const;
+export const FAILURE_KINDS = ["auth", "billing", "usage_limit", "rate_limit", "budget", "max_turns", "not_found", "timeout", "crash", "unknown"] as const;
 export const CHECK_STATUSES = ["ok", "warn", "fail", "skip"] as const;
 export const PROGRESS_STATES = ["working", "blocked", "waiting_human", "done"] as const;
 /** What a link in a job's response points at (`response.links[].kind`); the records stay loose, so a newer kind reads as unknown, not as an error. */

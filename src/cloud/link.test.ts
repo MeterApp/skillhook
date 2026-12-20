@@ -943,6 +943,16 @@ describe("CloudLink", () => {
     for (const leaked of [SECRET, "ada@example.com", "accounts/work", "raw", "stack"]) expect(text).not.toContain(leaked);
   });
 
+  it("reports a persisted billing hold on connect even when the refusal preceded the link", async () => {
+    const { fake, link, paths } = await setup({ accounts: { work: { runner: "claude" } } });
+    const at = new Date().toISOString();
+    new AccountStateStore(paths.jobsDir).update("work", { last_used_at: at, last_failure: { kind: "billing", at } });
+    link.start();
+    await fake.waitFor(() => fake.requests.some((r) => r.events.some((e) => e.type === "account.updated")));
+    const event = fake.requests.flatMap((r) => r.events).find((e) => e.type === "account.updated")!;
+    expect(event.data).toMatchObject({ account: "work", reason: "billing_lapsed", state: { last_failure: { kind: "billing" } } });
+  });
+
   it("answers accounts.get in observe mode with each account as the cloud may see it", async () => {
     const { fake, link, paths } = await setup({
       extraEnv: { SKILLHOOK_ACCOUNT_API_API_KEY: "sk-ant-account-key-123456" },
