@@ -42,6 +42,8 @@ export const ClaudeRunnerConfigSchema = z
 export const CodexRunnerConfigSchema = z
   .object({
     command: CommandSpecSchema.default("codex"),
+    /** Maximum direct and nested Codex CLI invocations per UTC day per home. Zero pauses Codex. */
+    daily_budget: z.number().int().min(0).max(100000).optional(),
     sandbox: CodexSandboxSchema.default("workspace-write"),
     /** Codex's workspace-write sandbox blocks network by default; webhook automations usually need it. */
     network_access: z.boolean().default(true),

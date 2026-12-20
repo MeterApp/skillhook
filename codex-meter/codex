@@ -1,0 +1,75 @@
+#!/usr/bin/env node
+// Invoked only on a job's PATH. Keep the real CLI's stdin, stderr and status.
+import { spawn } from "node:child_process";
+import { closeSync, constants, openSync, writeSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
+import { reserve } from "./budget.mjs";
+
+const env = process.env;
+const job = env.SKILLHOOK_JOB_DIR;
+const executable = env.SKILLHOOK_CODEX_EXECUTABLE;
+const limit = env.SKILLHOOK_CODEX_DAILY_BUDGET;
+const args = process.argv.slice(2);
+
+function record(counters) {
+  const fd = openSync(join(job, "codex-usage.jsonl"), constants.O_APPEND | constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+  try {
+    writeSync(fd, JSON.stringify(counters) + "\n");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+async function main() {
+  if (!job) {
+    console.error("Skillhook: missing job directory");
+    return 127;
+  }
+  const exec = args.findIndex((s) => s === "exec" || s === "e");
+  const probe = ["--version", "-V", "--help", "-h", "help", "completion"].includes(args[0]) || (args[0] === "login" && args[1] === "status");
+  if (!probe) {
+    if (env.SKILLHOOK_CODEX_DISABLED === "1" || (limit !== undefined && !reserve(dirname(job), Number(limit)))) {
+      record({ blocked: 1 });
+      console.error("Skillhook: Codex daily budget exhausted or paused");
+      return 1;
+    }
+    if (executable) record({ calls: 1 });
+  }
+  if (!executable) {
+    console.error("Skillhook: no Codex executable on the original job PATH");
+    return 127;
+  }
+  const json = args.includes("--json") || args.includes("--experimental-json");
+  const meter = !probe && exec >= 0 && !args.includes("--help");
+  if (meter && !json) args.splice(exec + 1, 0, "--json");
+  const child = spawn(executable, args, { stdio: ["inherit", meter ? "pipe" : "inherit", "inherit"] });
+  const done = new Promise((resolve) => {
+    child.once("error", () => { console.error("Skillhook: failed to launch Codex"); resolve(127); });
+    child.once("close", (code, signal) => resolve(code ?? (signal === "SIGTERM" ? 143 : 1)));
+  });
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => child.kill(signal));
+  let last, measured = false;
+  if (child.stdout) {
+    if (json) child.stdout.pipe(process.stdout);
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    for await (const line of lines) {
+      let event;
+      try { event = JSON.parse(line); } catch { continue; }
+      if (event?.type === "item.completed" && event.item?.type === "agent_message") last = event.item.text;
+      if (!json && (event?.type === "turn.failed" || event?.type === "error")) console.error(event.error?.message || event.message || "Codex failed");
+      if (event?.type !== "turn.completed" || !event.usage) continue;
+      const { input_tokens, cached_input_tokens = 0, output_tokens } = event.usage;
+      if (![input_tokens, cached_input_tokens, output_tokens].every((n) => Number.isSafeInteger(n) && n >= 0)) continue;
+      record({ input_tokens, cached_input_tokens, output_tokens, turns: 1, measured: measured ? 0 : 1 });
+      measured = true;
+    }
+    if (!json && typeof last === "string") process.stdout.write(last + "\n");
+  }
+  return await done;
+}
+
+process.exitCode = await main().catch(() => {
+  console.error("Skillhook: cannot meter Codex invocation");
+  return 1;
+});

@@ -4,6 +4,10 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.29.7 (2026-12-20)
+
+- Shell and Claude jobs now report nested Codex CLI calls and token usage in job details and stats. Set `runners.codex.daily_budget` to limit direct and nested invocations per UTC day, or to zero to pause them.
+
 ## 0.29.6 (2026-12-20)
 
 - The plugin installs in Google Antigravity: `agy plugin install https://github.com/MeterApp/skillhook-plugins`. It now ships Antigravity's manifest (`.antigravity-plugin/plugin.json`, with a logo and suggested prompts) and `mcp_config.json`, kept at the package version and checked against the Antigravity Marketplace's rules by `pnpm run release --check`; the publish script also runs `agy plugin validate --strict` when agy is installed.

@@ -364,6 +364,36 @@ Per-skill Claude profile checks apply only to enabled Claude skills that actuall
 
 `skillhook stats [--since 24h|7d|2w|ISO] [--until ISO] [--skill NAME]` sums up the job directories and the delivery log: jobs by status, outcome, trigger, runner and failure kind, success and completion rates, duration and queue-wait percentiles, cost and tokens, deliveries by outcome and HTTP status, and the same per skill. It reads the files directly (no server needed); the same report is `GET /stats` ([api.md](api.md#get-stats)) and the MCP tool `get_stats`. Without `--since` the newest 5000 jobs and deliveries are counted.
 
+### Codex usage and daily budget
+
+Skillhook counts Codex CLI calls inside shell and Claude jobs on macOS and Linux.
+The job keeps its original runner. Its usage includes nested tokens once, with a
+separate `usage.nested_codex` breakdown. Run `skillhook stats --since 24h --json`
+for `jobs.nested_codex` and per-skill totals. Compare `calls` with `measured`.
+A call can consume budget even if the CLI stops before it reports token usage.
+`blocked` counts nested requests refused before launch. The job file
+`codex-usage.jsonl` contains numeric counters only. A damaged or unreadable file
+sets `usage.codex_meter_error`.
+
+Use `skillhook config set runners.codex.daily_budget 0` to pause Codex for new
+jobs. A positive integer allows that many CLI invocations per Skillhook home per
+UTC day. Direct Codex attempts, retries and nested invocations share the limit.
+Each launch reserves one slot under `jobs/.codex-budget/YYYY-MM-DD/` before
+starting, even if it fails. Keep today's slots until UTC midnight. Older dates
+can be removed when no jobs from those days are running. Removing the setting
+with `skillhook config unset runners.codex.daily_budget` restores unlimited
+launches by default. Changes take effect on new attempts. Already-running shells
+retain their starting limit. A zero limit exports `SKILLHOOK_CODEX_DISABLED=1`
+and `SKILLHOOK_CODEX_DAILY_BUDGET=0` to help scripts skip optional checks.
+
+Use `codex exec` through the inherited PATH for nested work. Skillhook reads
+turn usage via JSON events, passes through JSON output for `--json`, and returns
+the final assistant message on stdout for plain calls. Other subcommands can
+count as calls without token data. Version and login status probes are exempt.
+This is an operational control for trusted jobs. Absolute paths, replaced PATHs,
+other SDKs or commands on another host can bypass the wrapper. To limit those
+separately, restrict which tools and credentials jobs can access.
+
 ## Keeping a Mac awake
 
 Jobs run only while the machine is awake. On a desktop Mac disable sleep (`sudo pmset -a sleep 0`, or System Settings → Energy → Prevent automatic sleeping when the display is off). A laptop that stays on power can run `caffeinate -s` in a terminal, or use the same `pmset` setting. Tailscale reconnects after wake and providers such as Granola retry failed deliveries for days, so a short sleep loses nothing, but a long one delays every job until wake. Schedules are caught up at wake according to each hook's `catch_up` ([schedules.md](schedules.md)); `skillhook doctor` warns when a machine with schedules is allowed to sleep. A hosted webhook URL on [Skillhook Cloud](https://skillhook.dev/?ref=skillhook-docs) takes the delivery while the machine sleeps and hands it over at wake, so the sender never sees a sleeping machine ([cloud.md](cloud.md#hosted-urls), https://skillhook.dev/docs/hosted-urls?ref=skillhook-docs).

@@ -1,5 +1,6 @@
 // Numbers over the job records and the delivery log: how many, how they ended, how long, what they cost, per skill.
 // Pure aggregation (`computeStats`) over records the caller loaded, plus `collectStats` for the store and the log.
+import { addCounters, emptyCounters, type NestedCodex } from "./codex-meter.js";
 import { DELIVERY_OUTCOMES, type DeliveryLog, type DeliveryOutcome, type DeliveryRecord } from "./delivery-log.js";
 import type { RunnerName } from "./config.js";
 import { isTerminal, isWaitingForHuman, JOB_STATUSES, type JobRecord, type JobStatus, type JobStore } from "./jobs.js";
@@ -23,6 +24,7 @@ export interface Tokens {
 }
 
 export interface JobStats {
+  nested_codex?: NestedCodex;
   total: number;
   /** Jobs that ended (every status but queued and running). */
   finished: number;
@@ -56,6 +58,7 @@ export interface DeliveryStats {
 }
 
 export interface SkillStats {
+  nested_codex?: NestedCodex;
   jobs: number;
   by_status: Record<JobStatus, number>;
   by_outcome: Record<JobOutcome, number>;
@@ -169,6 +172,7 @@ export function computeStats(input: ComputeStatsInput): StatsReport {
     }
     if (typeof job.cost_usd === "number") stats.cost_usd += job.cost_usd;
     addTokens(stats.tokens, tokensOf(job.usage));
+    if (isPlainObject(job.usage) && isPlainObject(job.usage.nested_codex)) addCounters(stats.nested_codex ??= emptyCounters(), job.usage.nested_codex);
     if (isWaitingForHuman(job)) stats.waiting_for_human++;
     const entry = skills.get(job.skill) ?? { jobs: [], deliveries: 0 };
     entry.jobs.push(job);
@@ -206,6 +210,7 @@ export function computeStats(input: ComputeStatsInput): StatsReport {
       if (typeof job.duration_ms === "number" && isTerminal(job.status)) skillDurations.push(job.duration_ms);
       if (typeof job.cost_usd === "number") s.cost_usd += job.cost_usd;
       addTokens(s.tokens, tokensOf(job.usage));
+      if (isPlainObject(job.usage) && isPlainObject(job.usage.nested_codex)) addCounters(s.nested_codex ??= emptyCounters(), job.usage.nested_codex);
       if (!s.last_job || job.created_at > s.last_job.created_at) s.last_job = { id: job.id, status: job.status, outcome: outcome ?? null, created_at: job.created_at };
     }
     s.success_rate = rate(s.by_status.succeeded, finished);
@@ -265,6 +270,7 @@ export function formatStats(report: StatsReport): string {
     `runners: ${nonZero(jobs.by_runner)} · triggers: ${nonZero(jobs.by_trigger)}`,
     ...(Object.values(jobs.by_failure_kind).some((n) => n > 0) ? [`failures: ${nonZero(jobs.by_failure_kind)}`] : []),
     ...(jobs.duration_ms ? [`duration: p50 ${ms(jobs.duration_ms.p50)} · p95 ${ms(jobs.duration_ms.p95)} · max ${ms(jobs.duration_ms.max)}${jobs.queue_wait_ms ? ` · queue wait p50 ${ms(jobs.queue_wait_ms.p50)}` : ""}`] : []),
+    ...(jobs.nested_codex ? [`nested Codex: ${jobs.nested_codex.calls} calls, ${jobs.nested_codex.measured} with usage, ${jobs.nested_codex.blocked} blocked · tokens ${tokens(tokensOf(jobs.nested_codex))}`] : []),
     `cost: $${jobs.cost_usd.toFixed(4)} · tokens ${tokens(jobs.tokens)}`,
     `deliveries: ${deliveries.total} total · ${nonZero(deliveries.by_outcome)} · accepted ${pct(deliveries.accepted_rate)}${deliveries.last_received_at ? ` · last ${deliveries.last_received_at}` : ""}`,
   ];
