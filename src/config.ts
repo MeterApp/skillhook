@@ -125,7 +125,7 @@ export const ConfigSchema = z
         strategy: z.enum(["ordered", "balanced"]).default("balanced"),
         /** A usage window (5-hour, weekly) at or above this percentage puts the account behind every account with more left, so a run does not start on an account about to hit its limit mid-session (100: only an actual limit does). */
         usage_avoid_percent: z.number().int().min(1).max(100).default(90),
-        /** Try the pool's next account when a run fails for an account reason (`auth`, `usage_limit`) before the agent produced anything. */
+        /** Try the pool's next account when a run fails for an account reason (`auth`, `billing`, `usage_limit`) before the agent produced anything. */
         failover: z.boolean().default(true),
         /** How long an account that hit a usage limit is skipped when the limit's reset time is unknown. */
         limited_cooldown_minutes: z.number().int().min(1).max(10_080).default(60),

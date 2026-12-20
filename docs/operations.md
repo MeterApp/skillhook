@@ -259,7 +259,7 @@ Once the cause is fixed (a secret pasted, a filter corrected, a skill installed)
 | `defaults.accounts.claude` / `.codex` | unset | The account, or pool of accounts, a runner uses when a skill names none (`skillhook accounts default …`). |
 | `account_policy.strategy` | `"balanced"` | How a pool picks among its accounts with usage left. `balanced`: the one running the fewest jobs, then the least used (in 25-point bands), then the one picked longest ago, which makes it a round robin. `ordered`: the first one, in the order listed ([accounts.md](accounts.md#how-a-pool-picks)). |
 | `account_policy.usage_avoid_percent` | `90` | A usage window at or above this puts the account behind every account with more left, so a run does not start on an account about to hit its limit (`100`: only an actual limit does). |
-| `account_policy.failover` | `true` | Run the job again as the pool's next account when it failed with `auth` or `usage_limit` before the agent produced anything. |
+| `account_policy.failover` | `true` | Run the job again as the pool's next account when it failed with `auth`, `billing` or `usage_limit` before the agent produced anything. |
 | `account_policy.limited_cooldown_minutes` | `60` | How long a limited account is skipped when the CLI did not say when its limit resets. |
 | `account_policy.usage_poll_minutes` | `0` | While `serve` runs, read every account's usage windows this often through its own CLI (0: only on `skillhook accounts usage`). |
 | `account_policy.usage_warn_percent` | `85` | A usage window at or above this needs attention. |
@@ -326,7 +326,7 @@ skillhook config set defaults.model sonnet
 | `claude` / `codex` | CLI found (version shown) and logged in, or `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` present | | not on PATH; not logged in; a Claude Code login whose stored token Claude Code refuses although `auth status` says logged in (tried through its control protocol) (checked only for runners a skill or the default uses; probed with the same environment the jobs get, so `CLAUDE_CONFIG_DIR` / `CODEX_HOME` in `.env` apply) |
 | `claude fallbacks` | no job fell back from Claude Code because of its login in the last 24 h, or Claude Code has run a job since | | a job that asked for `claude` ran on its `fallback:` runner because the login failed (a run refused with `auth`, or the pre-flight), and Claude Code has not run a job since. Such jobs succeed, so this row is what says so; Skillhook Cloud raises a `health_failing` alert on it, and a paired machine sends that report at its next sync rather than at `cloud.health_interval_seconds` |
 | `claude <dir>` | the Claude Code configuration directory that skills name in `claude.config_dir` is logged in (the account and the skills are shown) | | the directory does not exist; not logged in (hint: `CLAUDE_CONFIG_DIR=<dir> claude login`) |
-| `account <name>` | the account ([accounts.md](accounts.md)) is logged in, or has its token or key (who it is and the skills using it are shown) | usage limit reached (skipped until the reset); a usage window above `account_policy.usage_warn_percent`; a duplicate login | not logged in; login expired; token or key missing; a run failed to authenticate (hint: `skillhook accounts login <name>`) |
+| `account <name>` | the account ([accounts.md](accounts.md)) is logged in, or has its token or key (who it is and the skills using it are shown) | usage limit reached (skipped until the reset); a usage window above `account_policy.usage_warn_percent`; a duplicate login | subscription lapsed (fix billing, then `skillhook accounts reset <name>`), not logged in, login expired, token or key missing, a run failed to authenticate (hint: `skillhook accounts login <name>`) |
 | `skill <name> account` (skills group) | | | the skill names an account that is not defined or belongs to another runner |
 | `tailscale` | the configured port is exposed via Funnel or Serve (URL shown) | CLI missing; not running; port not exposed | |
 | `public url` | `<public_url>/health` answers | did not answer (certificate still provisioning, or the server is down) | |
@@ -435,7 +435,7 @@ The server (or the machine) stopped while the agent was running; the process was
 
 ### Job fails at once with `no usable claude account` (or `codex`)
 
-Every account of the skill's pool was skipped, and the error gives each one's reason: not logged in, login expired, usage limit until a given time, disabled, or not defined. `skillhook accounts` shows the same with the fix for each (`skillhook accounts login <name>`, `accounts enable <name>`, `accounts reset <name>` once a limit is over). A `fallback:` with `on: [not_ready]` sends such jobs to another runner instead. See [accounts.md](accounts.md#how-a-pool-picks).
+Every account of the skill's pool was skipped, and the error gives each one's reason: not logged in, login expired, subscription lapsed, usage limit until a given time, disabled, or not defined. `skillhook accounts` shows the same with the fix for each (`skillhook accounts login <name>`, `accounts enable <name>`, `accounts reset <name>` once a limit is over). A `fallback:` with `on: [not_ready]` sends such jobs to another runner instead. See [accounts.md](accounts.md#how-a-pool-picks).
 
 ### Job fails at once with `<runner> is not ready`
 

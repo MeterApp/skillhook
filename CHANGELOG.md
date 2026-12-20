@@ -4,6 +4,10 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.29.3 (2026-12-20)
+
+- When Claude Code refuses a named account because its plan ended or payment is past due, Skillhook marks it as subscription lapsed with 0% available. Eligible jobs move to the next account in the configured pool. After fixing billing, run `skillhook accounts reset <name>` on the machine.
+
 - A job refused before its runner starts (disk preflight, project commit check, run preparation, cloud definition refresh) now records failure kind `unknown` with the refusal message. Before, it had only `error`, so synced jobs showed a failure of null. The default retry and fallback lists do not include `unknown`.
 
 ## 0.29.2 (2026-12-15)

@@ -29,7 +29,7 @@ Several Claude Code and Codex logins on one machine, each a name skills run as (
   accounts logout <name>                            log it out (claude auth logout / codex logout)
   accounts default <name>... [--runner R] | --clear --runner R   the account (several: a pool) a runner uses when a skill names none
   accounts enable|disable <name>                    take an account out of every pool for a while, or put it back
-  accounts reset <name>                             forget a usage limit or a failed run it remembers (once the plan allows runs again)
+  accounts reset <name>                             clear a billing hold, usage limit or failed login after fixing it
   accounts discover [--add]                         find logins already on this machine (~/.claude*, ~/.codex*, claude.config_dir of skills) and register them
   accounts sync [name]                              link what the shared directory gained since (share_from)
   accounts exec <name> -- <command> [args…]         run any command as the account (its directory and credential), e.g. claude, codex resume <id>
@@ -124,7 +124,7 @@ function formatMcp(view: AccountView): string[] {
 function formatList(result: AccountsReport): string {
   if (!result.accounts.length) return ["No accounts yet. Every run uses this machine's own claude / codex login.", "", "  skillhook accounts discover          find logins already on this machine", "  skillhook accounts add work --runner claude --login", "", "Then `account: work` (or a pool: `account: [work, personal]`) in a skill, or skillhook accounts default work."].join("\n");
   const withMcp = result.accounts.some((v) => v.mcp);
-  const rows = result.accounts.map((v) => [`${v.name}${v.default_for.length ? " *" : ""}`, v.runner, stateCell(v), v.identity?.email ?? (v.kind === "login" ? "" : v.kind), v.identity?.plan ?? "", usageText(v.usage), nextResetText(v.usage), relativeTime(v.last_used_at), jobsCell(v), v.skills.length ? String(v.skills.length) : "", ...(withMcp ? [mcpCell(v)] : [])]);
+  const rows = result.accounts.map((v) => [`${v.name}${v.default_for.length ? " *" : ""}`, v.runner, stateCell(v), v.identity?.email ?? (v.kind === "login" ? "" : v.kind), v.identity?.plan ?? "", v.status === "billing_lapsed" ? "0% available" : usageText(v.usage), nextResetText(v.usage), relativeTime(v.last_used_at), jobsCell(v), v.skills.length ? String(v.skills.length) : "", ...(withMcp ? [mcpCell(v)] : [])]);
   const lines = [table(rows, ["account", "runner", "state", "who", "plan", "usage", "next reset", "last used", "jobs 24h", "skills", ...(withMcp ? ["mcp"] : [])])];
   if (result.accounts.some((v) => v.default_for.length)) lines.push("(* a runner's default: defaults.accounts)");
   const attention = result.accounts.flatMap((v) => v.attention.filter((a) => a.level !== "info").map((a) => `  ${a.level === "fail" ? "✗" : "!"} ${v.name}: ${a.message}${a.fix ? `\n      → ${a.fix}` : ""}`));
@@ -302,7 +302,7 @@ export async function accountsCommand(ctx: Ctx): Promise<number> {
     case "limits": {
       if (name) accountOrThrow(ctx, name);
       const result = await report(ctx, { usage: true, refresh: true, only: name });
-      const rows = result.accounts.map((v) => [v.name, v.runner, stateCell(v), v.identity?.plan ?? "", usageText(v.usage) || (v.kind === "api_key" ? "(API key: pay per use)" : v.ready ? v.usage?.error ?? "" : STATUS_TEXT[v.status]), nextResetText(v.usage)]);
+      const rows = result.accounts.map((v) => [v.name, v.runner, stateCell(v), v.identity?.plan ?? "", v.status === "billing_lapsed" ? "0% available" : usageText(v.usage) || (v.kind === "api_key" ? "(API key: pay per use)" : v.ready ? v.usage?.error ?? "" : STATUS_TEXT[v.status]), nextResetText(v.usage)]);
       ctx.print(rows.length ? table(rows, ["account", "runner", "state", "plan", "usage", "next reset"]) : "No accounts (skillhook accounts add …)", result);
       return 0;
     }
@@ -402,7 +402,11 @@ export async function accountsCommand(ctx: Ctx): Promise<number> {
     case "reset":
     case "clear": {
       const account = accountOrThrow(ctx, name);
-      new AccountStateStore(ctx.paths.jobsDir).update(account.name, { limited_until: undefined, limited_reason: undefined, last_failure: undefined });
+      const running = await findRunningServer(ctx.paths);
+      const response = running ? await adminRequest<{ message?: string }>(running.baseUrl, ctx.secrets(), `/accounts/${encodeURIComponent(account.name)}/reset`, { method: "POST" }) : undefined;
+      // Older daemons only support the file-based reset.
+      if (!response || response.status === 404) new AccountStateStore(ctx.paths.jobsDir).reset(account.name);
+      else if (response.status >= 400) throw new CommandError(response.body.message ?? "Could not reset the account");
       ctx.print(`"${account.name}" is no longer treated as limited or failing; the next run checks it again`, { ok: true, account: account.name });
       return 0;
     }

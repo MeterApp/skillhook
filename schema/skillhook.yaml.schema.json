@@ -853,6 +853,7 @@
                   "type": "string",
                   "enum": [
                     "auth",
+                    "billing",
                     "usage_limit",
                     "rate_limit",
                     "budget",

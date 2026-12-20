@@ -46,8 +46,8 @@ export interface EventMap {
   "runners.changed": { runner: RunnerName; readiness: RunnerReadiness; previous?: RunnerReadiness };
   /** An account (`skillhook accounts`) became usable or stopped being so (logged in, logged out, expired, token missing), as the check before jobs sees it. */
   "account.changed": { account: string; runner: "claude" | "codex"; readiness: RunnerReadiness; previous?: RunnerReadiness };
-  /** What runs taught about an account changed: it hit a usage limit (`limited`), is usable again (`recovered`), failed to authenticate (`auth_failed`) or its usage was read (`usage`). */
-  "account.updated": { account: string; reason: "limited" | "recovered" | "auth_failed" | "usage"; state: AccountState };
+  /** What runs taught about an account changed: its subscription lapsed (`billing_lapsed`), it hit a usage limit (`limited`), is usable again (`recovered`), failed to authenticate (`auth_failed`) or its usage was read (`usage`). */
+  "account.updated": { account: string; reason: "billing_lapsed" | "limited" | "recovered" | "auth_failed" | "usage"; state: AccountState };
   /** `skillhook.json` changed and the server re-read it: `applied` took effect now, `restart_required` at the next start. */
   "config.changed": { changed: (keyof Config)[]; applied: (keyof Config)[]; restart_required: (keyof Config)[]; pending_restart: (keyof Config)[]; config: Config };
 }
