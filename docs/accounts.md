@@ -193,7 +193,22 @@ skillhook run nightly-audit --dry-run        # shows the runner, model and accou
 While `skillhook serve` runs, every 15 minutes it refreshes login readiness for named accounts.
 Before dispatch, the queue also checks readiness and skips accounts with an active limit or a billing hold.
 
-Only Claude subscription accounts on billing hold get a model request. By default every 15 minutes,
+Only Claude subscription accounts on billing hold get a model request. The default schedule
+(`account_policy.billing_recheck_mode: adaptive`) depends on work that can use the account.
+
+| Demand in the job's pool | Default time between checks |
+|---|---|
+| No queued or running work for this pool | 60 minutes |
+| Two or more usable accounts | 15 minutes |
+| One usable account | 5 minutes |
+| No usable account | As soon as work needs it, at most once per minute per account |
+
+Dispatch can start a due check immediately. A ready account or configured fallback takes the job
+without waiting. If the job has nowhere to run, it can wait for the check and try account selection
+once more. Simultaneous jobs share the same check. A background timer also checks while the queue
+is idle or busy. An account in multiple pools uses the shortest applicable interval.
+
+For each check,
 Skillhook asks Haiku to reply “OK” through the account's own CLI, with tools, hooks, memory, MCP servers
 and session persistence disabled. The request contains no skill or job data. It can consume a small amount
 of subscription usage. Skillhook never sends this request to a disabled account or an API key.
@@ -202,8 +217,10 @@ A successful model response releases the hold, updates any reported usage window
 `recovered` event. A payment refusal, exhausted quota, missing credentials, timeout or inconclusive
 answer keeps the account out of rotation. Failed checks do not create jobs or repeat the billing alert.
 
-Set `account_policy.billing_recheck_minutes` to change the interval (1–1440 minutes) or to `0` to
-turn off automatic recovery. This is independent of `usage_poll_minutes`. You can still clear a hold
+Set `account_policy.billing_recheck_minutes` to change the normal interval (1–1440 minutes).
+Idle checks wait at least 60 minutes and a single usable account caps the interval at 5 minutes.
+Set `billing_recheck_mode` to `fixed` to always use the normal interval. Setting `billing_recheck_minutes`
+to `0` disables both automatic and dispatch-triggered checks. This is independent of `usage_poll_minutes`. You can still clear a hold
 with `skillhook accounts reset <name>`. A manual disable always requires an explicit enable.
 
 ## Usage and plan
@@ -357,7 +374,7 @@ account of each attempt.
   },
   "defaults": { "accounts": { "claude": ["work", "personal"], "codex": "pro" } },
   "tasks": { "coding": { "runners": ["claude", "codex"] }, "audit": { "runners": ["codex", "claude"] } },
-  "account_policy": { "strategy": "balanced", "usage_avoid_percent": 90, "failover": true, "limited_cooldown_minutes": 60, "usage_poll_minutes": 0, "billing_recheck_minutes": 15, "usage_warn_percent": 85, "notify": "none" }
+  "account_policy": { "strategy": "balanced", "usage_avoid_percent": 90, "failover": true, "limited_cooldown_minutes": 60, "usage_poll_minutes": 0, "billing_recheck_minutes": 15, "billing_recheck_mode": "adaptive", "usage_warn_percent": 85, "notify": "none" }
 }
 ```
 

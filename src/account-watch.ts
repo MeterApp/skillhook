@@ -5,7 +5,7 @@
 import { claudeBillingRefusal } from "./runners/failure.js";
 import { collectAccounts } from "./account-report.js";
 import { checkClaudeSubscription } from "./account-probe.js";
-import { AccountStateStore, billingFix, billingLapsed, getAccount, isLimited, usageFromRun, withAccountEnv } from "./accounts.js";
+import { AccountStateStore, billingFix, billingInterval, billingLapsed, getAccount, isLimited, usageFromRun, withAccountEnv, type AccountStates } from "./accounts.js";
 import type { Config } from "./config.js";
 import type { Secrets } from "./env.js";
 import type { Events } from "./events.js";
@@ -29,6 +29,8 @@ export interface AccountWatchDeps {
   baseEnv: () => Record<string, string>;
   /** How often the poll interval is looked at (default one minute); tests pass a short one. */
   tickMs?: number;
+  /** Only the pools that queued or running work can use. */
+  demand?: () => string[][];
   /** Stand-in for the desktop notifier in tests. */
   notify?: (title: string, body: string) => void;
 }
@@ -37,7 +39,7 @@ export class AccountWatch {
   private timer?: NodeJS.Timeout;
   private lastPoll = 0;
   private lastReadiness = 0;
-  private checkingBilling = false;
+  private readonly probes = new Map<string, Promise<boolean>>();
   private stopped = false;
   private polling = false;
   private readonly unsubscribe: (() => void)[] = [];
@@ -58,15 +60,14 @@ export class AccountWatch {
         else notify(`Account ${data.account} ${data.readiness.expired ? "login expired" : data.readiness.detail}: skillhook accounts login ${data.account}`);
       }),
       this.deps.events.on("account.updated", ({ data }) => {
-        if (data.reason === "billing_lapsed") notify(`Account ${data.account} blocked for billing. ${billingFix(data.account, this.deps.config.account_policy.billing_recheck_minutes)}`);
+        if (data.reason === "billing_lapsed") notify(`Account ${data.account} blocked for billing. ${billingFix(data.account, this.deps.config.account_policy)}`);
         else if (data.reason === "limited") notify(`Account ${data.account} hit its usage limit${data.state.limited_until ? ` until ${new Date(data.state.limited_until).toLocaleString()}` : ""}`);
         else if (data.reason === "auth_failed") notify(`Account ${data.account} failed to authenticate: skillhook accounts login ${data.account}`);
         else if (data.reason === "recovered") notify(`Account ${data.account} works again`);
       }),
     );
     this.restoreBillingHolds();
-    void this.check(false);
-    void this.checkBilling();
+    void this.check(false).then(() => this.checkBilling());
     this.timer = setInterval(() => void this.tick(), this.deps.tickMs ?? 60_000);
     this.timer.unref();
   }
@@ -106,54 +107,121 @@ export class AccountWatch {
     await this.checkBilling();
   }
 
-  /** Recheck only due holds, independently of optional usage polling. One bounded request at a time. */
-  async checkBilling(): Promise<void> {
-    const { config, paths, readiness, events, logger } = this.deps;
-    if (this.stopped || this.checkingBilling || !config.account_policy.billing_recheck_minutes) return;
-    this.checkingBilling = true;
-    try {
-      const states = new AccountStateStore(paths.jobsDir);
-      const all = states.all();
-      for (const name of Object.keys(config.accounts)) {
-        if (this.stopped || !config.account_policy.billing_recheck_minutes) return;
-        if (!billingLapsed(all[name])) continue;
-        const account = getAccount(config, paths.home, name);
-        if (!account || account.disabled || account.runner !== "claude" || account.kind === "api_key") continue;
-        const before = states.get(name);
-        const failure = before.last_failure;
-        if (failure?.kind !== "billing" || isLimited(before)) continue;
-        const last = Date.parse(before.billing_checked_at ?? failure.at);
-        if (Date.now() - last < config.account_policy.billing_recheck_minutes * 60_000) continue;
-        const secrets = this.deps.secrets();
-        if (account.secretEnv && !secrets[account.secretEnv]) continue;
-        const env = withAccountEnv(this.deps.baseEnv(), account, secrets);
-        const checked = new Date().toISOString();
-        states.update(name, { billing_checked_at: checked, billing_check_result: undefined });
-        const outcome = await checkClaudeSubscription({ command: config.runners.claude.command, env, timeoutMs: config.health.probe_timeout_seconds * 1000 });
-        if (this.stopped || !config.account_policy.billing_recheck_minutes) continue;
+  /** Read the last known readiness without running a new CLI for every potential backup. */
+  private usable(pool: string[], states: AccountStates): number {
+    const { config, paths, readiness } = this.deps;
+    let count = 0;
+    for (const name of new Set(pool)) {
+      const account = getAccount(config, paths.home, name);
+      if (!account || account.disabled || billingLapsed(states[name]) || isLimited(states[name])) continue;
+      if (readiness.last(account.runner, { account })?.ready) count++;
+    }
+    return count;
+  }
 
-        // A config reload, token rotation, reset or newer failure during the request invalidates this answer.
-        const current = getAccount(config, paths.home, name);
-        if (!current || current.disabled || current.runner !== account.runner || current.kind !== account.kind || current.dir !== account.dir || current.secretEnv !== account.secretEnv) continue;
-        if (account.secretEnv && this.deps.secrets()[account.secretEnv] !== secrets[account.secretEnv]) continue;
-        const latest = states.get(name);
-        if (latest.billing_checked_at !== checked || latest.last_failure?.kind !== "billing" || latest.last_failure.at !== failure.at || latest.last_failure.job !== failure.job) continue;
-        if (!outcome || outcome === "billing") {
-          states.update(name, { billing_check_result: outcome ?? "inconclusive" });
-          continue;
+  /** A real pick is stronger evidence than cached readiness. No job can recruit an account outside its pool. */
+  onDemand(pool: string[], selected: string | undefined, states: AccountStates): Promise<boolean> | undefined {
+    const policy = this.deps.config.account_policy;
+    if (this.stopped || !policy.billing_recheck_minutes || policy.billing_recheck_mode !== "adaptive") return;
+    const usable = selected ? Math.max(1, this.usable(pool, states)) : 0;
+    const checks = [...new Set(pool)].flatMap((name) => {
+      const probe = this.recheck(name, states, billingInterval(policy, usable));
+      return probe ? [probe] : [];
+    });
+    if (!checks.length || selected) return;
+    // A slow second account must not hold up a job the first one can now take.
+    return new Promise<boolean>((resolve) => {
+      let remaining = checks.length;
+      for (const check of checks) void check.then((ready) => {
+        remaining--;
+        if (ready || remaining === 0) resolve(ready);
+      });
+    });
+  }
+
+  /** Timer fallback. The most constrained active pool sets the cadence for a shared account. */
+  async checkBilling(): Promise<void> {
+    const { config, paths, demand, logger } = this.deps;
+    const policy = config.account_policy;
+    if (this.stopped || !policy.billing_recheck_minutes) return;
+    try {
+      const states = new AccountStateStore(paths.jobsDir).all();
+      const intervals = new Map<string, number>();
+      for (const name of Object.keys(config.accounts)) {
+        if (billingLapsed(states[name])) intervals.set(name, billingInterval(policy, undefined));
+      }
+      if (!intervals.size) return;
+      if (policy.billing_recheck_mode === "adaptive") {
+        for (const pool of demand?.() ?? []) {
+          const minutes = billingInterval(policy, this.usable(pool, states));
+          for (const name of pool) {
+            const current = intervals.get(name);
+            if (current !== undefined && minutes < current) intervals.set(name, minutes);
+          }
         }
-        const state = states.update(name, { ...usageFromRun(latest, outcome), last_failure: undefined, billing_checked_at: undefined, billing_check_result: undefined, reset_job: latest.last_job });
-        readiness.invalidate("claude", { account });
-        logger.info("subscription available again", { account: name });
-        events.emit("account.updated", { account: name, reason: "recovered", state });
-        // Publish fresh readiness too, even if there is no job waiting for this account.
-        await readiness.get("claude", { account, refresh: true }).catch(() => undefined);
+      }
+      for (const [name, minutes] of intervals) {
+        const pending = this.recheck(name, states, minutes);
+        if (pending) await pending;
       }
     } catch {
       logger.warn("could not check subscription availability");
-    } finally {
-      this.checkingBilling = false;
     }
+  }
+
+  /** Dispatch and the timer join the same request, even when a burst arrives during a slow probe. */
+  private recheck(name: string, states: AccountStates, minutes: number): Promise<boolean> | undefined {
+    if (this.stopped || !minutes || !billingLapsed(states[name])) return;
+    const account = this.deps.config.accounts[name];
+    if (!account || account.disabled || account.runner !== "claude" || account.kind === "api_key" || isLimited(states[name])) return;
+    const pending = this.probes.get(name);
+    if (pending) return pending;
+    const last = states[name]?.billing_checked_at ?? states[name]?.last_failure?.at;
+    if (last && Date.now() - Date.parse(last) < minutes * 60_000) return;
+    const probe = this.probe(name, minutes).catch(() => {
+      this.deps.logger.warn("could not check subscription availability", { account: name });
+      return false;
+    }).finally(() => this.probes.delete(name));
+    this.probes.set(name, probe);
+    return probe;
+  }
+
+  private async probe(name: string, minutes: number): Promise<boolean> {
+    const { config, paths, readiness, events, logger } = this.deps;
+    if (!config.account_policy.billing_recheck_minutes) return false;
+    const states = new AccountStateStore(paths.jobsDir);
+    const account = getAccount(config, paths.home, name);
+    if (!account || account.disabled || account.runner !== "claude" || account.kind === "api_key") return false;
+    const before = states.get(name);
+    const failure = before.last_failure;
+    if (failure?.kind !== "billing" || isLimited(before)) return false;
+    // Re-read the persisted throttle in case another check completed since the pool snapshot.
+    if (Date.now() - Date.parse(before.billing_checked_at ?? failure.at) < minutes * 60_000) return false;
+    const secrets = this.deps.secrets();
+    if (account.secretEnv && !secrets[account.secretEnv]) return false;
+    const env = withAccountEnv(this.deps.baseEnv(), account, secrets);
+    const checked = new Date().toISOString();
+    states.update(name, { billing_checked_at: checked, billing_check_result: undefined });
+    const outcome = await checkClaudeSubscription({ command: config.runners.claude.command, env, timeoutMs: config.health.probe_timeout_seconds * 1000 });
+    if (this.stopped || !config.account_policy.billing_recheck_minutes) return false;
+
+    // A config reload, token rotation, reset or newer failure during the request invalidates this answer.
+    const current = getAccount(config, paths.home, name);
+    if (!current || current.disabled || current.runner !== account.runner || current.kind !== account.kind || current.dir !== account.dir || current.secretEnv !== account.secretEnv) return false;
+    if (account.secretEnv && this.deps.secrets()[account.secretEnv] !== secrets[account.secretEnv]) return false;
+    const latest = states.get(name);
+    if (latest.billing_checked_at !== checked || latest.last_failure?.kind !== "billing" || latest.last_failure.at !== failure.at || latest.last_failure.job !== failure.job) return false;
+    if (!outcome || outcome === "billing") {
+      states.update(name, { billing_check_result: outcome ?? "inconclusive" });
+      return false;
+    }
+    const state = states.update(name, { ...usageFromRun(latest, outcome), last_failure: undefined, billing_checked_at: undefined, billing_check_result: undefined, reset_job: latest.last_job });
+    readiness.invalidate("claude", { account });
+    logger.info("subscription available again", { account: name });
+    events.emit("account.updated", { account: name, reason: "recovered", state });
+    // Refresh for the dashboard. The next pick shares this readiness check.
+    void readiness.get("claude", { account, refresh: true }).catch(() => undefined);
+    return true;
   }
 
   /** One look at every account (with `usage`: their usage windows too); readiness changes become `account.changed`. */

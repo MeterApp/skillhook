@@ -1,8 +1,9 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
-import { AccountStateStore, defaultAccountSecretEnv, getAccount, isLimited, orderPool, parseLimitReset, peakUsage, poolFor, prepareAccountDir, resolveAccount, runnerOfAccounts, stateAfterRun, usageFromRun, windowUsed, withAccountEnv } from "./accounts.js";
+import * as probes from "./account-probe.js";
+import { describe, expect, it, vi } from "vitest";
+import { AccountStateStore, billingInterval, defaultAccountSecretEnv, getAccount, isLimited, orderPool, parseLimitReset, peakUsage, poolFor, prepareAccountDir, resolveAccount, runnerOfAccounts, stateAfterRun, usageFromRun, windowUsed, withAccountEnv } from "./accounts.js";
 import { createResumeJob } from "./answer.js";
 import { getRunner } from "./runners/index.js";
 import { AccountWatch } from "./account-watch.js";
@@ -232,8 +233,9 @@ function setup(accounts: Record<string, unknown>, extra: Record<string, unknown>
   const secrets = () => ({ ...ENV, ...Object.fromEntries(Object.entries(readEnv(paths.envFile))) });
   const readiness = new ReadinessCache({ config: () => config, env: () => baseRunEnv({ secrets: secrets(), processEnv: ENV }), secrets, ttlMs: () => 0 });
   const events = new Events(silentLogger);
-  const queue = new JobQueue({ store, config, registry, secrets, fileSecrets: secrets, logger: silentLogger, readiness, processEnv: ENV, events });
-  return { paths, config, store, registry, queue, events, readiness, secrets, dir: (name: string) => getAccount(config, paths.home, name)!.dir };
+  const accountWatch: AccountWatch = new AccountWatch({ config, paths, events, logger: silentLogger, readiness, registry, store, secrets, baseEnv: () => ENV, demand: () => queue.accountDemand() });
+  const queue = new JobQueue({ store, config, registry, secrets, fileSecrets: secrets, logger: silentLogger, readiness, processEnv: ENV, events, accountWatch });
+  return { paths, config, store, registry, queue, events, readiness, secrets, accountWatch, dir: (name: string) => getAccount(config, paths.home, name)!.dir };
 }
 
 function readEnv(file: string): Record<string, string> {
@@ -592,6 +594,144 @@ describe("accounts: the queue picks, fails over and remembers", () => {
   });
 });
 
+describe("adaptive subscription checks", () => {
+  const held = (minutes: number) => ({ last_failure: { kind: "billing", at: new Date(Date.now() - minutes * 60_000).toISOString() } });
+
+  it("adapts to capacity, keeps custom settings, and honors fixed and disabled modes", () => {
+    const policy = ConfigSchema.parse({}).account_policy;
+    const intervals = () => [undefined, 3, 2, 1, 0].map((n) => billingInterval(policy, n));
+    expect(intervals()).toEqual([60, 15, 15, 5, 1]);
+    policy.billing_recheck_minutes = 3;
+    expect(intervals()).toEqual([60, 3, 3, 3, 1]);
+    policy.billing_recheck_mode = "fixed";
+    expect(intervals()).toEqual([3, 3, 3, 3, 3]);
+    policy.billing_recheck_minutes = 0;
+    expect(intervals()).toEqual([0, 0, 0, 0, 0]);
+  });
+
+  it("counts only relevant work, deduplicates queued pools and uses the tightest eligible pool", async () => {
+    const ctx = setup({ a: { runner: "claude" }, b: { runner: "claude" }, c: { runner: "claude" }, other: { runner: "claude" } });
+    const { config, paths, store, queue, registry, accountWatch } = ctx;
+    writeSkill(paths, "pool", "description: Pool.\nskillhook:\n  account: [a, b, c]");
+    const add = (account?: string) => queue.enqueue(createManualJob({ config, store }, { skill: registry.get("pool")!, payload: {}, trigger: "cli", overrides: { account } }));
+    const states = new AccountStateStore(paths.jobsDir);
+    const check = vi.spyOn(probes, "checkClaudeSubscription").mockResolvedValue("billing");
+    try {
+      await queue.drain(0);
+      states.update("a", held(20));
+      states.update("other", held(55));
+      await accountWatch.check(false);
+      await accountWatch.checkBilling();
+      expect(check).not.toHaveBeenCalled();
+      add();
+      add();
+      expect(queue.accountDemand()).toEqual([["a", "b", "c"]]);
+      await accountWatch.checkBilling();
+      expect(check).toHaveBeenCalledTimes(1);
+      states.update("a", { billing_checked_at: held(6).last_failure.at });
+      await accountWatch.checkBilling();
+      expect(check).toHaveBeenCalledTimes(1);
+      states.update("b", { limited_until: new Date(Date.now() + 60_000).toISOString() });
+      await accountWatch.checkBilling();
+      expect(check).toHaveBeenCalledTimes(2);
+      states.update("a", { billing_checked_at: held(2).last_failure.at });
+      add("a");
+      await accountWatch.checkBilling();
+      expect(check).toHaveBeenCalledTimes(3);
+      expect(states.get("other").billing_checked_at).toBeUndefined();
+    } finally {
+      check.mockRestore();
+      await queue.shutdown();
+    }
+  });
+
+  it("shares one in-flight probe across an empty pool burst and dispatches healthy jobs immediately", async () => {
+    const { config, paths, store, queue, registry, accountWatch } = setup({ a: { runner: "claude" }, b: { runner: "claude" } }, { concurrency: 5 });
+    writeSkill(paths, "pool", "description: Pool.\nskillhook:\n  account: [a, b]\n  concurrency: 5");
+    const states = new AccountStateStore(paths.jobsDir);
+    states.update("a", held(6));
+    const run = (account?: string) => {
+      const job = createManualJob({ config, store }, { skill: registry.get("pool")!, payload: {}, trigger: "cli", overrides: { account } });
+      queue.enqueue(job);
+      return queue.waitFor(job.id, 12_000);
+    };
+    let release!: () => void;
+    const check = vi.spyOn(probes, "checkClaudeSubscription").mockImplementation(() => new Promise((resolve) => { release = () => resolve({}); }));
+    try {
+      const waiting = [run("a"), run("a")];
+      expect(await run()).toMatchObject({ status: "succeeded", account: "b" });
+      expect(await run("b")).toMatchObject({ status: "succeeded", account: "b" });
+      expect(check).toHaveBeenCalledTimes(1);
+      const tick = accountWatch.checkBilling();
+      release();
+      await tick;
+      for (const job of await Promise.all(waiting)) expect(job).toMatchObject({ status: "succeeded", account: "a" });
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(states.get("a").last_failure).toBeUndefined();
+    } finally {
+      release?.();
+      check.mockRestore();
+      await queue.shutdown();
+    }
+  });
+
+  it("uses a ready fallback without waiting on a lapsed account and respects fixed cadence", async () => {
+    const { config, paths, store, registry, queue, accountWatch } = setup({ a: { runner: "claude" }, backup: { runner: "codex" } });
+    writeSkill(paths, "fallback", "description: Pool.\nskillhook:\n  account: a\n  fallback:\n    runners: [{runner: codex, account: backup}]");
+    const states = new AccountStateStore(paths.jobsDir);
+    states.update("a", held(2));
+    let release!: () => void;
+    const check = vi.spyOn(probes, "checkClaudeSubscription").mockImplementation(() => new Promise((resolve) => { release = () => resolve("billing"); }));
+    const run = () => {
+      const job = createManualJob({ config, store }, { skill: registry.get("fallback")!, payload: {}, trigger: "cli" });
+      queue.enqueue(job);
+      return queue.waitFor(job.id, 10_000);
+    };
+    try {
+      config.account_policy.billing_recheck_mode = "fixed";
+      await accountWatch.checkBilling();
+      expect(await run()).toMatchObject({ status: "succeeded", account: "backup" });
+      expect(check).not.toHaveBeenCalled();
+      config.account_policy.billing_recheck_mode = "adaptive";
+      expect(await run()).toMatchObject({ status: "succeeded", account: "backup" });
+      expect(check).toHaveBeenCalledTimes(1);
+      release();
+      await accountWatch.checkBilling();
+    } finally {
+      release?.();
+      check.mockRestore();
+      await queue.shutdown();
+    }
+  });
+
+  it("rechecks a backup in the background with one healthy account and throttles even when the pool runs dry", async () => {
+    const { config, paths, store, registry, queue } = setup({ a: { runner: "claude" }, b: { runner: "claude" } });
+    const states = new AccountStateStore(paths.jobsDir);
+    states.update("a", held(6));
+    writeSkill(paths, "pool", "description: Pool.\nskillhook:\n  account: [a, b]");
+    const run = async () => {
+      const job = createManualJob({ config, store }, { skill: registry.get("pool")!, payload: {}, trigger: "cli" });
+      queue.enqueue(job);
+      return queue.waitFor(job.id, 12_000);
+    };
+    const check = vi.spyOn(probes, "checkClaudeSubscription").mockResolvedValue("billing");
+    try {
+      expect(await run()).toMatchObject({ status: "succeeded", account: "b" });
+      expect(check).toHaveBeenCalledTimes(1);
+      config.accounts.b!.disabled = true;
+      expect(await run()).toMatchObject({ status: "failed" });
+      expect(check).toHaveBeenCalledTimes(1);
+      states.update("a", { billing_checked_at: held(2).last_failure.at });
+      check.mockResolvedValue({});
+      expect(await run()).toMatchObject({ status: "succeeded", account: "a" });
+      expect(check).toHaveBeenCalledTimes(2);
+    } finally {
+      check.mockRestore();
+      await queue.shutdown();
+    }
+  });
+});
+
 describe("accounts: what serve does between jobs", () => {
   it("keeps billing failures quarantined across rechecks and automatically routes back after payment", async () => {
     const ctx = setup({ a: { runner: "claude", kind: "token" }, b: { runner: "claude" } }, { account_policy: { strategy: "ordered", usage_poll_minutes: 0 } });
@@ -610,7 +750,7 @@ describe("accounts: what serve does between jobs", () => {
     const updates: string[] = [];
     events.on("account.updated", ({ data }) => { if (data.account === "a") updates.push(data.reason); });
     writeFileSync(marker, "");
-    const due = () => states.update("a", { billing_checked_at: new Date(Date.now() - 16 * 60_000).toISOString() });
+    const due = () => states.update("a", { billing_checked_at: new Date(Date.now() - 61 * 60_000).toISOString() });
     try {
       expect(await run()).toMatchObject({ account: "b", status: "succeeded", attempts: [{ account: "a", failure: { kind: "billing" } }] });
       const original = states.get("a");
@@ -649,9 +789,17 @@ describe("accounts: what serve does between jobs", () => {
     await watch.checkBilling();
     expect(states.all()).toEqual(before);
     ctx.config.account_policy.billing_recheck_minutes = 15;
-    const pending = watch.checkBilling();
-    ctx.config.accounts.paid!.disabled = true;
-    await pending;
+    // Simulate the operator disabling this account once its request has actually started.
+    const inFlight = vi.spyOn(probes, "checkClaudeSubscription").mockImplementationOnce(async () => {
+      ctx.config.accounts.paid!.disabled = true;
+      return {};
+    });
+    try {
+      await watch.checkBilling();
+      expect(inFlight).toHaveBeenCalledTimes(1);
+    } finally {
+      inFlight.mockRestore();
+    }
     expect(states.get("paid").last_failure).toEqual(hold.last_failure);
     expect(states.get("paid").billing_checked_at).toBeDefined();
     for (const name of ["disabled", "key", "missing", "limited", "healthy", "codex"]) expect(states.get(name)).toEqual(before[name] ?? {});

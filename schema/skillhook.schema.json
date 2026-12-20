@@ -330,6 +330,14 @@
           "minimum": 0,
           "maximum": 1440
         },
+        "billing_recheck_mode": {
+          "default": "adaptive",
+          "type": "string",
+          "enum": [
+            "adaptive",
+            "fixed"
+          ]
+        },
         "usage_warn_percent": {
           "default": 85,
           "type": "integer",

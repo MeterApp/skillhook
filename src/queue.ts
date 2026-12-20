@@ -1,3 +1,4 @@
+import type { AccountWatch } from "./account-watch.js";
 import { resumeAccount } from "./session-account.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { assertJobDisk } from "./disk.js";
@@ -47,6 +48,8 @@ export interface QueueDeps {
   diskCheck?: typeof assertJobDisk;
   /** What runs taught about each account (`jobs/.accounts.json`); default: next to the job store's directories. */
   accountStates?: AccountStateStore;
+  /** Shared with the daemon's periodic billing checks. */
+  accountWatch?: Pick<AccountWatch, "onDemand">;
   /** Cloud-managed skills: asked right before a job of one runs whether the cloud still holds the installed definition (`freshen`). */
   managed?: Pick<ManagedSkills, "freshen">;
 }
@@ -67,6 +70,8 @@ interface PoolVerdict {
   /** One line per account that was skipped. */
   skipped: string[];
   allBilling?: boolean;
+  /** Only an empty pool may need to wait, outside the serialized account picker. */
+  recovery?: Promise<boolean>;
   /** Every account was unusable for an account reason (logged out, limited, missing). */
   readiness?: RunnerReadiness;
 }
@@ -111,6 +116,7 @@ function modelFor(target: RunnerTarget, policy: { task?: boolean }, skill: Skill
 
 interface Running {
   job: JobRecord;
+  pool?: string[];
   workspace?: { cwd: string; key: string; exclusive: boolean };
   project?: { dir: string; commit: string };
   child?: ChildProcess;
@@ -427,6 +433,35 @@ export class JobQueue extends EventEmitter {
     this.scheduleDispatch();
   }
 
+  /** Distinct pools that can serve current work. Called by the minute tick only when a billing hold exists. */
+  accountDemand(): string[][] {
+    const pools = new Map<string, string[]>();
+    const add = (names: string[]) => {
+      if (names.length) pools.set(names.join(","), names);
+    };
+    for (const running of this.running.values()) {
+      if (running.job.runner === "claude" && running.pool) add(running.pool);
+    }
+    const seen = new Set<string>();
+    for (const job of this.queued) {
+      if (job.runner !== "claude") continue;
+      if (job.account_requested) {
+        add([job.account_requested]);
+        continue;
+      }
+      // A resume or ad-hoc job gets its exact profile at dispatch. Never guess its pool here.
+      if (job.resume || job.adhoc || seen.has(job.skill)) continue;
+      seen.add(job.skill);
+      try {
+        const skill = this.deps.registry.get(job.skill);
+        if (skill) add(poolFor(skill, this.deps.config, job.runner));
+      } catch {
+        // Dispatch handles missing or invalid definitions.
+      }
+    }
+    return [...pools.values()];
+  }
+
   private get accountStates(): AccountStateStore {
     return this.deps.accountStates ?? (this.deps.accountStates = new AccountStateStore(this.deps.store.jobsDir));
   }
@@ -445,6 +480,8 @@ export class JobQueue extends EventEmitter {
 
   private async pickAccountNow(jobId: string, pool: string[], exclude: Set<string>, need?: "usage_left"): Promise<PoolVerdict> {
     const verdict = await this.choosePoolAccount(jobId, pool, exclude, need);
+    const running = this.running.get(jobId);
+    if (running && verdict.account) running.pool = pool;
     if (verdict.account) {
       this.accountOf.set(jobId, verdict.account);
       try {
@@ -461,6 +498,10 @@ export class JobQueue extends EventEmitter {
     const { config } = this.deps;
     const home = path.dirname(this.deps.store.jobsDir);
     const states = this.accountStates.all();
+    const demand = (selected?: string) => {
+      if (need || !this.deps.accountWatch || !pool.some((name) => !exclude.has(name) && billingLapsed(states[name]))) return;
+      return this.deps.accountWatch.onDemand(pool.filter((name) => !exclude.has(name)), selected, states);
+    };
     const inFlight: Record<string, number> = {};
     for (const [id, name] of this.accountOf) if (id !== jobId && name !== "__proto__") inFlight[name] = (inFlight[name] ?? 0) + 1;
     const skipped: string[] = [];
@@ -491,7 +532,11 @@ export class JobQueue extends EventEmitter {
         skipped.push(`${name}: near its usage limit (${near})`);
         continue;
       }
-      const chosen = (): PoolVerdict => ({ account: name, skipped, ...(near ? { near } : {}) });
+      const chosen = (): PoolVerdict => {
+        // A healthy choice never waits for a held backup to recover.
+        demand(name);
+        return { account: name, skipped, ...(near ? { near } : {}) };
+      };
       if (!this.deps.readiness) return chosen();
       try {
         readiness = await this.deps.readiness.get(account.runner, { account });
@@ -502,7 +547,7 @@ export class JobQueue extends EventEmitter {
       if (readiness.ready) return chosen();
       skipped.push(`${name}: ${readiness.detail}${readiness.hint ? ` (${readiness.hint})` : ""}`);
     }
-    return { skipped, allBilling: lapsed > 0 && lapsed === skipped.length, ...(readiness ? { readiness } : {}) };
+    return { skipped, recovery: demand(), allBilling: lapsed > 0 && lapsed === skipped.length, ...(readiness ? { readiness } : {}) };
   }
 
   /**
@@ -511,6 +556,7 @@ export class JobQueue extends EventEmitter {
    * passed over (one without accounts has no known usage, so it counts as having some left).
    */
   private async firstReady(jobId: string, candidates: RunnerTarget[], exclude: Set<RunnerName>, skill: Skill, need?: "usage_left"): Promise<Target | undefined> {
+    const pending: { target: Target; pool: string[]; recovery: Promise<boolean> }[] = [];
     for (const entry of candidates) {
       const target: Target = { ...entry };
       const candidate = target.runner;
@@ -520,6 +566,7 @@ export class JobQueue extends EventEmitter {
       if (pool.length) {
         const verdict = await this.pickAccount(jobId, pool, new Set(), need);
         if (verdict.account) return { ...target, account: verdict.account };
+        if (verdict.recovery) pending.push({ target, pool, recovery: verdict.recovery });
         continue;
       }
       try {
@@ -528,6 +575,11 @@ export class JobQueue extends EventEmitter {
       } catch {
         /* a probe that fails is not a ready runner */
       }
+    }
+    for (const { target, pool, recovery } of pending) {
+      if (!(await recovery)) continue;
+      const { account } = await this.pickAccount(jobId, pool, new Set(), need);
+      if (account) return { ...target, account };
     }
     return undefined;
   }
@@ -682,7 +734,11 @@ export class JobQueue extends EventEmitter {
       return;
     }
     if (pool.length) {
-      const verdict = await this.pickAccount(job.id, pool, triedAccounts);
+      let verdict = await this.pickAccount(job.id, pool, triedAccounts);
+      const alternative = !verdict.account && !sessionResume && policy.on.includes("not_ready") ? await this.firstReady(job.id, policy.runners, tried, skill) : undefined;
+      // Try a ready fallback first. Only otherwise stranded work waits for a due check, then
+      // goes through normal authorization, readiness and reservation again exactly once.
+      if (!alternative && verdict.recovery && await verdict.recovery) verdict = await this.pickAccount(job.id, pool, triedAccounts);
       // The best account left is close to a limit (5-hour or weekly): a runner that still has usage left takes the job
       // instead, when the skill's task or fallback says so. An account a person named for this run stays.
       const roomier = verdict.account && verdict.near && !sessionResume && !job.account_requested && policy.on.includes("near_limit") ? await this.firstReady(job.id, policy.runners, tried, skill, "usage_left") : undefined;
@@ -703,7 +759,6 @@ export class JobQueue extends EventEmitter {
         this.events.emit("job.updated", { job: running.job, fields: ["account", ...(verdict.skipped.length ? (["runner_reason"] as const) : [])] });
       } else {
         const why = `no usable ${running.job.runner} account (${verdict.skipped.join("; ") || "empty pool"})`;
-        const alternative = !sessionResume && policy.on.includes("not_ready") ? await this.firstReady(job.id, policy.runners, tried, skill) : undefined;
         if (!alternative) {
           const limited = verdict.skipped.length > 0 && verdict.skipped.every((line) => line.includes("usage limit until"));
           this.finish(running.job, { status: "failed", started_at: nowIso(), error: why, failure: verdict.allBilling ? { kind: "billing", code: "billing_lapsed", retryable: false, message: why } : { kind: limited ? "usage_limit" : verdict.readiness && !verdict.readiness.found ? "not_found" : "auth", retryable: false, message: why } });
@@ -749,9 +804,11 @@ export class JobQueue extends EventEmitter {
         if (kind === "auth") this.deps.readiness?.invalidate(running.job.runner, account ? { account } : { claudeConfigDir: claudeConfigDir(skill) });
         // An account problem is the account's, not the skill's: the pool's next account tries first (same runner, same prompt).
         const accountPool = !sessionResume && running.job.account && config.account_policy.failover && (kind === "auth" || kind === "billing" || kind === "usage_limit") ? poolFor(skill, config, running.job.runner, job.account_requested) : [];
-        const nextAccount = accountPool.length > 1 ? (await this.pickAccount(job.id, accountPool, triedAccounts)).account : undefined;
+        const backup = accountPool.length > 1 ? await this.pickAccount(job.id, accountPool, triedAccounts) : undefined;
+        let nextAccount = backup?.account;
         const sameRunner = !nextAccount && kind !== "billing" && retriesLeft > 0 && retryOn.includes(kind);
         const alternative = !sessionResume && !nextAccount && !sameRunner && (policy.on as string[]).includes(kind === "billing" ? "usage_limit" : kind) ? await this.firstReady(job.id, policy.runners, tried, skill) : undefined;
+        if (!alternative && !sameRunner && backup?.recovery && await backup.recovery) nextAccount = (await this.pickAccount(job.id, accountPool, triedAccounts)).account;
         if (nextAccount || sameRunner || alternative) {
           attempts.push({ runner: running.job.runner, ...(running.job.account ? { account: running.job.account } : {}), started_at: attempt.startedAt, finished_at: nowIso(), status: attempt.status, ...(attempt.error ? { error: attempt.error } : {}), failure: attempt.failure });
           const fields: (keyof JobRecord)[] = ["attempts"];
