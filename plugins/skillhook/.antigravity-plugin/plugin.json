@@ -1,0 +1,21 @@
+{
+  "name": "skillhook",
+  "displayName": "Skillhook",
+  "version": "0.29.6",
+  "description": "Run Agent Skills from webhooks on your own machine, and operate every Skillhook Cloud machine: jobs, failures, answers, replays and hosted URLs.",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": [
+    "What needs my attention in Skillhook Cloud, and why did the last jobs fail?",
+    "Write a skillhook skill that opens a pull request when Sentry reports a new issue in ~/dev/api.",
+    "Set up skillhook on this machine and give me a public webhook URL for the hello skill."
+  ],
+  "author": {
+    "name": "Meter",
+    "email": "jonathan@skillhook.dev",
+    "url": "https://meterapp.co"
+  },
+  "homepage": "https://skillhook.dev/?ref=plugin",
+  "repository": "https://github.com/MeterApp/skillhook",
+  "license": "MIT",
+  "keywords": ["webhook", "agent-skills", "mcp", "automation", "tailscale", "sentry", "github", "granola"]
+}

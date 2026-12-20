@@ -336,7 +336,7 @@ Cursor, Windsurf and other `mcp.json` clients:
 
 ### The plugin
 
-The repository is also the marketplace of the skillhook plugin for Claude Code, Codex and Cursor ([`plugins/skillhook/`](plugins/skillhook)): three skills (setting up and exposing skillhook, writing webhook skills, operating Skillhook Cloud), this MCP server, and `skillhook-cloud` (`skillhook mcp --cloud`): the whole organisation, as the Skillhook Cloud dashboard shows and runs it, for your agent once you signed in. Install it in Claude Code in one step (Claude Code 2.1.275 or later):
+The repository is also the marketplace of the skillhook plugin for Claude Code, Codex and Cursor ([`plugins/skillhook/`](plugins/skillhook); Google Antigravity installs its published copy with `agy plugin install https://github.com/MeterApp/skillhook-plugins`): three skills (setting up and exposing skillhook, writing webhook skills, operating Skillhook Cloud), this MCP server, and `skillhook-cloud` (`skillhook mcp --cloud`): the whole organisation, as the Skillhook Cloud dashboard shows and runs it, for your agent once you signed in. Install it in Claude Code in one step (Claude Code 2.1.275 or later):
 
 ```text
 /plugin install skillhook --marketplace MeterApp/skillhook

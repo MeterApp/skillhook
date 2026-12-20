@@ -4,6 +4,11 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.29.6 (2026-12-20)
+
+- The plugin installs in Google Antigravity: `agy plugin install https://github.com/MeterApp/skillhook-plugins`. It now ships Antigravity's manifest (`.antigravity-plugin/plugin.json`, with a logo and suggested prompts) and `mcp_config.json`, kept at the package version and checked against the Antigravity Marketplace's rules by `pnpm run release --check`; the publish script also runs `agy plugin validate --strict` when agy is installed.
+- `skillhook-authoring` moves its auth-preset, placeholder, schedule and dedupe tables into `references/reference.md`, so every host loads the whole skill (Antigravity truncates a skill body past 24,000 bytes). The audit keeps every skill body under 22 KiB.
+
 ## 0.29.5 (2026-12-20)
 
 - Adapt Claude subscription recovery checks to demand and available capacity. A held account is checked every hour when idle, every 15 minutes with normal demand, every 5 minutes with one usable account, and on demand up to once per minute when the pool is empty. Concurrent jobs share checks. A ready account or fallback can start immediately.

@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "skillhook": {
+      "command": "npx",
+      "args": ["-y", "@meterapp/skillhook@0.29.6", "mcp"]
+    },
+    "skillhook-cloud": {
+      "command": "npx",
+      "args": ["-y", "@meterapp/skillhook@0.29.6", "mcp", "--cloud"]
+    }
+  }
+}

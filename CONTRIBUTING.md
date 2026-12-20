@@ -23,7 +23,7 @@ so you never touch your real `~/.skillhook`.
 - Update the docs that describe what you changed (`README.md`, `docs/`, the plugin
   skills under `plugins/skillhook/skills/`) in the same PR, and run `pnpm run schema` after touching
   `src/config.ts`.
-- The plugin is the folder `plugins/skillhook/` (manifests, icon, `.mcp.json`, skills, its own
+- The plugin is the folder `plugins/skillhook/` (manifests, icon and `assets/logo.png`, `.mcp.json` and Antigravity's `mcp_config.json`, skills, its own
   `README.md`); the repository root is only its marketplace (`.claude-plugin/marketplace.json`,
   `.agents/plugins/marketplace.json`). Anthropic's plugin directory reads every file in the plugin
   folder and holds the plugin for review (`MCP_FORWARDS_CREDENTIAL_ENV`) when one looks like it reads
@@ -53,7 +53,7 @@ Versions are cut from `main` by pull request:
 
 1. Describe changes under `## Unreleased` in `CHANGELOG.md` as they land.
 2. Run `pnpm run release minor` (or `patch`, `major`, `1.2.3`). It bumps `package.json`,
-   the plugin manifests, the pinned `npx -y @meterapp/skillhook@X.Y.Z` launchers in `plugins/skillhook/.mcp.json`
+   the plugin manifests (Antigravity's `.antigravity-plugin/plugin.json` included), the pinned `npx -y @meterapp/skillhook@X.Y.Z` launchers in `plugins/skillhook/.mcp.json` and `mcp_config.json`
    and moves the Unreleased entries under
    `## 1.2.0 (date)`. Nothing is committed; `pnpm run release --check` verifies the result.
 3. Commit on a branch, open a pull request, let CI pass, merge.
@@ -127,7 +127,14 @@ node scripts/publish-plugins.mjs
 ```
 
 Both commands stage the plugin folder and run
-`claude plugin validate <snapshot> --strict --profile directory` before publishing.
+`claude plugin validate <snapshot> --strict --profile directory` before publishing, and
+`agy plugin validate --strict <snapshot>` when Antigravity's `agy` is installed (`AGY_BIN`,
+`~/.local/agy/bin/agy` or PATH). The only agy warning accepted is ".mcp.json: never loaded": Claude Code,
+Codex and Cursor need that file, and Antigravity leaves it out of Marketplace bundles. CI cannot install
+agy, so `pnpm run release --check` checks Antigravity's manifest rules itself (`auditAntigravity` in
+`scripts/plugin-audit.ts`: fields, a square PNG logo, at most three suggested prompts, `mcp_config.json`
+equal to `.mcp.json` without `type`, skill bodies under 22 KiB). Antigravity installs the mirror with
+`agy plugin install https://github.com/MeterApp/skillhook-plugins`.
 `--output=<empty-directory>` preserves the validated snapshot for inspection.
 Set `CLAUDE_BIN` if the Claude CLI is not on PATH. Never edit the generated public
 mirror directly, and do not enable operational Skillhook hooks for either public

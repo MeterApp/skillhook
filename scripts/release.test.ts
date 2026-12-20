@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { bumpRelease, bumpVersion, checkRelease, launcherSpecs, MCP_CONFIG, parseChangelog, releaseNotes, runRelease, VERSIONED_MANIFESTS } from "./release.js";
+import { bumpRelease, bumpVersion, checkRelease, launcherSpecs, MCP_CONFIG, MCP_CONFIGS, parseChangelog, releaseNotes, runRelease, VERSIONED_MANIFESTS } from "./release.js";
 
 const CHANGELOG = `# Changelog
 
@@ -29,12 +30,23 @@ function fakeRepo(changelog = CHANGELOG, version = "0.1.0"): string {
   );
   for (const manifest of VERSIONED_MANIFESTS) {
     mkdirSync(path.join(root, path.dirname(manifest)), { recursive: true });
-    writeFileSync(path.join(root, manifest), `{\n  "name": "skillhook",\n  "version": "${version}",\n  "keywords": ["a", "b"]\n}\n`);
+    // Antigravity's manifest is checked against the Marketplace's rules too, so it carries every field they ask for.
+    const antigravity = manifest.endsWith(".antigravity-plugin/plugin.json") ? ANTIGRAVITY_FIELDS : "";
+    writeFileSync(path.join(root, manifest), `{\n  "name": "skillhook",\n  "version": "${version}",${antigravity}\n  "keywords": ["a", "b"]\n}\n`);
   }
-  writeFileSync(path.join(root, MCP_CONFIG), mcpConfig(`skillhook@${version}`));
+  mkdirSync(path.join(root, "plugins/skillhook/assets"), { recursive: true });
+  copyFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../plugins/skillhook/assets/logo.png"), path.join(root, "plugins/skillhook/assets/logo.png"));
+  for (const config of MCP_CONFIGS) writeFileSync(path.join(root, config), mcpConfig(`skillhook@${version}`));
   writeFileSync(path.join(root, "CHANGELOG.md"), changelog);
   return root;
 }
+
+const ANTIGRAVITY_FIELDS = `
+  "displayName": "Skillhook",
+  "description": "Run Agent Skills from webhooks on your own machine and operate every Skillhook Cloud machine from your agent.",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": ["Set up skillhook on this machine."],
+  "author": { "name": "Meter", "email": "team@example.com", "url": "https://example.com" },`;
 
 function mcpConfig(spec: string): string {
   return `${JSON.stringify(
@@ -94,7 +106,7 @@ describe("release script", () => {
     const root = fakeRepo();
     const result = bumpRelease(root, "minor", { date: "2026-10-01" });
     expect(result).toMatchObject({ previous: "0.1.0", version: "0.2.0" });
-    expect(result.files).toEqual(["CHANGELOG.md", "package.json", "package-lock.json", ...VERSIONED_MANIFESTS, MCP_CONFIG]);
+    expect(result.files).toEqual(["CHANGELOG.md", "package.json", "package-lock.json", ...VERSIONED_MANIFESTS, ...MCP_CONFIGS]);
     expect(JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version).toBe("0.2.0");
     const lock = JSON.parse(readFileSync(path.join(root, "package-lock.json"), "utf8"));
     expect(lock.version).toBe("0.2.0");
@@ -121,19 +133,23 @@ describe("release script", () => {
       { server: "cloud", spec: "skillhook" },
     ]);
     const root = fakeRepo();
-    writeFileSync(path.join(root, MCP_CONFIG), mcpConfig("skillhook"));
+    for (const config of MCP_CONFIGS) writeFileSync(path.join(root, config), mcpConfig("skillhook"));
     const unpinned = checkRelease(root).problems;
-    expect(unpinned).toHaveLength(2);
+    expect(unpinned).toHaveLength(4);
     expect(unpinned[0]).toContain('.mcp.json server "local" launches skillhook, package.json says 0.1.0 (pin it: skillhook@0.1.0)');
+    expect(unpinned[2]).toContain('mcp_config.json server "local" launches skillhook, package.json says 0.1.0 (pin it: skillhook@0.1.0)');
     expect(() => bumpRelease(root, "patch")).toThrow(/must pin every launcher at skillhook@0.1.0/);
     expect(JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version).toBe("0.1.0"); // nothing written
-    writeFileSync(path.join(root, MCP_CONFIG), mcpConfig("skillhook@0.0.9"));
+    for (const config of MCP_CONFIGS) writeFileSync(path.join(root, config), mcpConfig("skillhook@0.0.9"));
     expect(checkRelease(root).problems).toEqual([
       'plugins/skillhook/.mcp.json server "local" launches skillhook@0.0.9, package.json says 0.1.0 (pin it: skillhook@0.1.0)',
       'plugins/skillhook/.mcp.json server "cloud" launches skillhook@0.0.9, package.json says 0.1.0 (pin it: skillhook@0.1.0)',
+      'plugins/skillhook/mcp_config.json server "local" launches skillhook@0.0.9, package.json says 0.1.0 (pin it: skillhook@0.1.0)',
+      'plugins/skillhook/mcp_config.json server "cloud" launches skillhook@0.0.9, package.json says 0.1.0 (pin it: skillhook@0.1.0)',
     ]);
-    unlinkSync(path.join(root, MCP_CONFIG));
-    expect(checkRelease(root).problems).toEqual([]);
+    // Antigravity's copy must list the same servers as .mcp.json.
+    writeFileSync(path.join(root, MCP_CONFIG), mcpConfig("skillhook@0.1.0"));
+    expect(checkRelease(root).problems).toContain("plugin audit: plugins/skillhook/mcp_config.json must list the same servers as .mcp.json (without \"type\")");
   });
 
   it("releases pnpm checkouts without changing their dependency lock", () => {
@@ -143,7 +159,7 @@ describe("release script", () => {
     writeFileSync(path.join(root, "pnpm-lock.yaml"), lock);
     expect(checkRelease(root).problems).toEqual([]);
     const result = bumpRelease(root, "minor", { date: "2026-10-21" });
-    expect(result.files).toEqual(["CHANGELOG.md", "package.json", ...VERSIONED_MANIFESTS, MCP_CONFIG]);
+    expect(result.files).toEqual(["CHANGELOG.md", "package.json", ...VERSIONED_MANIFESTS, ...MCP_CONFIGS]);
     expect(readFileSync(path.join(root, "pnpm-lock.yaml"), "utf8")).toBe(lock);
     expect(checkRelease(root).problems).toEqual([]);
   });

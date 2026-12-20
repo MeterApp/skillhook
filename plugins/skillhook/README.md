@@ -2,7 +2,7 @@
 
 Webhook in, agent out. [skillhook](https://skillhook.dev/?ref=plugin) by Meter turns a Mac or Linux
 machine into a permanent, secure webhook endpoint that runs Agent Skills with Claude Code or Codex.
-This plugin, for Claude Code, Codex and Cursor, gives your agent:
+This plugin, for Claude Code, Codex, Cursor and Google Antigravity, gives your agent:
 
 - `skillhook-setup`: install skillhook, expose it with Tailscale Funnel and verify a webhook end to end.
 - `skillhook-authoring`: write, test and debug the SKILL.md (or `skillhook.yaml` hook) a webhook runs.
@@ -21,6 +21,15 @@ Claude Code:
 
 Codex: `codex plugin marketplace add MeterApp/skillhook`, then install `skillhook` from it. Node.js 22
 or newer is required.
+
+Google Antigravity installs the published copy, with the skills and the hosted Skillhook Cloud server:
+
+```text
+agy plugin install https://github.com/MeterApp/skillhook-plugins
+```
+
+There, use any Skillhook Cloud tool and your agent opens a Skillhook sign-in in the browser and keeps the
+connection; Antigravity's connector settings sign in again if needed.
 
 ## What it runs
 
