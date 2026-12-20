@@ -1,5 +1,6 @@
 import type { AccountWatch } from "./account-watch.js";
 import { resumeAccount } from "./session-account.js";
+import { budgetError, meterCodex, withNestedCodex } from "./codex-meter.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { assertJobDisk } from "./disk.js";
 import { EventEmitter } from "node:events";
@@ -561,6 +562,7 @@ export class JobQueue extends EventEmitter {
       const target: Target = { ...entry };
       const candidate = target.runner;
       if (exclude.has(candidate)) continue;
+      if (candidate === "codex" && this.deps.config.runners.codex.daily_budget === 0) continue;
       if (candidate === "shell" && !skill.config.shell?.command) continue;
       const pool = poolFor(skill, this.deps.config, candidate, target.account);
       if (pool.length) {
@@ -883,6 +885,14 @@ export class JobQueue extends EventEmitter {
     }
 
     const { runner, ctx, invocation } = prepared;
+    try {
+      if (!meterCodex(runner.name, store.pathsFor(job.id).dir, invocation.env, config.runners.codex.daily_budget)) {
+        return fail(budgetError, { kind: "budget", retryable: false, message: budgetError });
+      }
+    } catch (error) {
+      const message = errorMessage(error);
+      return fail(message, { kind: "budget", retryable: false, message });
+    }
     const paths = store.pathsFor(job.id);
     running.job = store.update(job.id, {
       status: "running",
@@ -1066,7 +1076,7 @@ export class JobQueue extends EventEmitter {
         session_id: sessionId,
         resume_command: sessionId ? runner.resumeCommand?.(sessionId, invocation.cwd, invocation.env) : undefined,
         cost_usd: outcome.costUsd,
-        usage: outcome.usage,
+        usage: withNestedCodex(paths.dir, outcome.usage),
         num_turns: outcome.numTurns,
         result: outcome.result,
         error,
