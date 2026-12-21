@@ -32,6 +32,7 @@ import { accountStateForUpload, capText, readinessForUpload, redactUpload, scrub
 import { INGRESS_HEADER, SOCKET_HEADER, WorkSocket } from "./socket.js";
 import { threadedDriver } from "./socket-driver.js";
 import { buildSnapshot } from "./snapshot.js";
+import type { CapacitySnapshot } from "../capacity.js";
 
 export interface CloudLinkDeps {
   paths: Paths;
@@ -57,7 +58,7 @@ export interface CloudLinkDeps {
   /** Cloud-managed skills: reconciled with the cloud's assignments on connect and at every snapshot, reported in the snapshot. */
   managed?: ManagedSkills;
   /** The queue's numbers for the status line. */
-  queueStats?: () => { running: number; queued: number };
+  queueStats?: () => { running: number; queued: number; capacity?: CapacitySnapshot };
   runningJobs?: () => string[];
   /** Compiled daemon has isolated network and admission workers. */
   threadedWebhooks?: boolean;
@@ -445,7 +446,7 @@ export class CloudLink {
   }
 
   private snapshot() {
-    return buildSnapshot({ config: this.deps.config, secrets: this.deps.secrets, fileSecrets: this.deps.fileSecrets, registry: this.deps.registry, store: this.deps.store, deliveryLog: this.deps.deliveryLog, schedules: this.deps.schedules, health: this.deps.health, readiness: this.deps.readiness, serverState: this.deps.serverState, managed: this.deps.managed, home: this.deps.paths.home });
+    return buildSnapshot({ config: this.deps.config, secrets: this.deps.secrets, fileSecrets: this.deps.fileSecrets, registry: this.deps.registry, store: this.deps.store, deliveryLog: this.deps.deliveryLog, schedules: this.deps.schedules, health: this.deps.health, readiness: this.deps.readiness, serverState: this.deps.serverState, managed: this.deps.managed, home: this.deps.paths.home, capacity: this.deps.queueStats?.().capacity });
   }
 
   /** Progress lines of one job are coalesced: a change of state always travels, the same state at most every 5 s. */

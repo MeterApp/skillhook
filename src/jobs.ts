@@ -104,6 +104,8 @@ export interface JobRecord {
   account?: string;
   /** The account asked for explicitly (`skillhook run --account`, a replay with `--account`); otherwise the skill's pool decides. */
   account_requested?: string;
+  /** A pooled prompt stays pinned to the local operator's named seat. */
+  pool_seat?: string;
   /** Why a job that did not succeed failed, classified from the runner's output (see docs/runners.md#failure-kinds). Set for `failed` and `timed_out` jobs. */
   failure?: JobFailure;
   /** Earlier attempts of this job (a retry, or a fallback after a failed run); the record itself is the last one. */
@@ -162,6 +164,7 @@ export interface CreateJobInput {
   answer?: JobAnswer;
   runner_reason?: string;
   account_requested?: string;
+  pool_seat?: string;
   event: WebhookEvent;
   rawBody?: Buffer;
 }
@@ -306,6 +309,7 @@ export class JobStore {
       answer: input.answer,
       runner_reason: input.runner_reason,
       account_requested: input.account_requested,
+      pool_seat: input.pool_seat,
       source: input.source,
     };
     for (const key of Object.keys(record) as (keyof JobRecord)[]) if (record[key] === undefined) delete record[key];

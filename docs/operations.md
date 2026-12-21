@@ -307,6 +307,9 @@ skillhook config set concurrency 4
 skillhook config set defaults.model sonnet
 ```
 
+On a connected machine, [fleet routing](accounts.md#fleet-routing) accepts pooled project prompts only for
+the local accounts and exact linked projects listed in `cloud.pool_seats`. The default is no grants.
+
 ## Host capacity
 
 `skillhook serve` uses `concurrency` as a ceiling. In adaptive mode it samples the host's one-minute

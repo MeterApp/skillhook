@@ -258,6 +258,11 @@ processes are added. Only the machine can set `resource_tracing`. Choose `off` l
 
 ## Accounts
 
+A machine can opt individual logins into [fleet routing](accounts.md#fleet-routing) by setting
+`cloud.pool_seats` locally. A snapshot carries the configured seat IDs and approved project names with the
+configuration and the current concurrency limit, reason and available host signals under `stats.capacity`.
+This leaves the heartbeat compatible with older clouds. A pooled `job.prompt` is pinned to its chosen account.
+
 The dashboard shows whether each Claude Code / Codex account of `skillhook accounts` ([accounts.md](accounts.md)) can run, who it is, how much of its plan is left and what needs a person, from the events `account.changed` (an account became usable or stopped being so) and `account.updated` (a subscription lapsed, a run hit a usage limit, failed to log in or recovered, or its usage was read, by a probe or from a run), and from the read command `accounts.get` (the same report as `skillhook accounts`, or `skillhook accounts usage` with `usage: true`). A successful automatic subscription check sends a recovery event and resolves the billing alert. The link also sends the saved state of previously used accounts when it connects, including holds and resets that happened offline. For each account exactly this travels, through an allow-list (a field the accounts code adds later stays home until it is listed here):
 
 - its name, runner, kind (`login`, `token`, `api_key`), label, whether it is disabled, whether it uses the runner's own directory (`default_dir`) and lives under `~/.skillhook/accounts` (`managed`), and the *name* of the `.env` variable holding a token or key (`secret_env`), never its value;

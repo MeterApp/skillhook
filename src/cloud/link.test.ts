@@ -672,6 +672,41 @@ describe("CloudLink", () => {
     expect(readScheduleStates(paths.jobsDir).ticker?.paused).toBeUndefined();
   });
 
+  it("pins pooled prompts to a local seat and exact project, including across queue delays", async () => {
+    const { fake, link, store, queue, config } = await setup({
+      control: true, projects: ["repos/MeterApp/web", "repos/MeterApp/other"],
+      cloud: { mode: "control", pool_seats: { build: { id: "worker", projects: ["MeterApp/web"] } } },
+      accounts: { build: { runner: "claude", kind: "api_key" } },
+      extraEnv: { SKILLHOOK_ACCOUNT_BUILD_API_KEY: "placeholder-test-pool-credential" },
+    });
+    const args = { project: "MeterApp/web", prompt: "Test the release.", runner: "claude", pool: { account: "build", seat: "worker" } };
+    link.start();
+    await waitUntil(() => link.status().state === "connected");
+    const first = await runCommands(fake, [
+      cmd("route", "job.prompt", args),
+      cmd("wrong", "job.prompt", { ...args, pool: { ...args.pool, seat: "other" } }),
+      cmd("provider", "job.prompt", { ...args, runner: "codex" }),
+      cmd("project", "job.prompt", { ...args, project: "MeterApp/other" }),
+      cmd("suffix", "job.prompt", { ...args, project: "web" }),
+      cmd("access", "config.patch", { set: { "cloud.pool_seats.build.id": "other" } }),
+      cmd("tracing", "config.patch", { set: { resource_tracing: "directory" } }),
+    ]);
+    for (const name of ["wrong", "provider", "project", "suffix"]) expect(first[name]).toMatchObject({ ok: false });
+    for (const name of ["access", "tracing"]) expect(first[name]).toMatchObject({ ok: false, error: { code: "denied_by_policy" } });
+    const id = (first.route!.result as { job_id: string }).job_id;
+    await waitUntil(() => !!store.get(id)?.finished_at);
+    expect(store.get(id)).toMatchObject({ account: "build", status: "succeeded", pool_seat: "worker" });
+    expect(JSON.stringify(fake.requests)).not.toContain("placeholder-test-pool-credential");
+    await queue!.drain(0);
+    const pending = await runCommands(fake, [cmd("queued", "job.prompt", args)]);
+    const queued = (pending.queued!.result as { job_id: string }).job_id;
+    config.cloud.pool_seats = {};
+    queue!.resumeDispatch();
+    await waitUntil(() => !!store.get(queued)?.finished_at);
+    expect(store.get(queued)).toMatchObject({ status: "failed", error: expect.stringContaining("no longer authorised") });
+    expect(store.get(queued)?.command).toBeUndefined();
+  });
+
   it("prompts a linked project and follows up on the task from the cloud, in one thread", async () => {
     const { fake, link, store, paths } = await setup({ control: true, cloud: { mode: "control" }, projects: ["repos/MeterApp/web"] });
     link.start();

@@ -19,6 +19,7 @@ import type { JobQueue } from "../queue.js";
 import type { SkillRegistry } from "../registry.js";
 import { enqueueReplay, planReplay, ReplayError } from "../replay.js";
 import type { RunOverrides } from "../run.js";
+import type { PoolRoute } from "./protocol.js";
 import { buildSchedulePayload, ScheduleControlError, type Scheduler } from "../scheduler.js";
 import type { ServerControl } from "../server.js";
 import { parseSkillDocument, SkillError, type SkillSource } from "../skills.js";
@@ -152,10 +153,10 @@ export function createControlHandlers(deps: ControlDeps): Partial<Record<Command
       }
     },
 
-    "job.prompt": (args: Args<{ project: string; prompt: string; title?: string; by?: string } & Overrides>, command) => {
+    "job.prompt": (args: Args<{ project: string; prompt: string; title?: string; by?: string; pool?: PoolRoute } & Overrides>, command) => {
       try {
         const by = args.by ?? requester(command);
-        const { job, project } = createPromptJob({ config: deps.config, store: deps.store, registry: deps.registry, home: deps.paths.home }, { project: args.project, prompt: args.prompt, title: args.title, by, ...overridesOf(args) });
+        const { job, project } = createPromptJob({ config: deps.config, store: deps.store, registry: deps.registry, home: deps.paths.home }, { project: args.project, prompt: args.prompt, title: args.title, by, pool: args.pool, ...overridesOf(args) });
         deps.queue.enqueue(job);
         deps.logger.info("prompt from the cloud", { project: project.name, job: job.id, by });
         return { result: { accepted: true, job_id: job.id, thread_id: job.id, project: project.name, runner: job.runner } };

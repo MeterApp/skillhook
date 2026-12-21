@@ -89,6 +89,10 @@ Errors are `SyncError` `{ok: false, error, message?, retry_after_ms?, min_protoc
 - `job.prompt`: `{accepted: true, job_id, thread_id, project, runner}`; `not_found` for a project the machine has not linked (the message lists the linked ones), `conflict` for a name several share, `invalid_args` for an empty prompt. `snapshot.projects[].name` is the name to send.
 - `job.followup`: `{job_id, thread_id, delivered: live|queued|resumed, resume_job_id}`, `job_id` the task's latest job, which the follow-up reached. Every job of a task carries `thread_id` (absent on the first, whose own id is the thread); `job.queued` of the resume job says it. `not_found` for an unknown job, `conflict` when another process runs it.
 - `job.prompt` and `job.followup` are new in 0.24.0: send them only to machines that report 0.24.0 or later.
+- Since 0.30.0 a `job.prompt` can include `pool: {account, seat}` with `runner` set to `claude` or `codex`.
+  Both IDs follow the account name grammar. Only send this to machines that report a matching
+  `cloud.pool_seats[account]` for that exact project. Older machines reject the field. The optional job
+  record `resources` and snapshot `stats.capacity` fields are additive on protocol 1.
 - `config.patch`: `{applied, restart_required_keys, pending_restart}`.
 - `secret.generate`: `{secret_env, existed, generated}` with the value in the result's `sealed` field only, `sensitive: true`. It and `secret.set` answer `denied_by_policy` for the machine's own credentials (`SKILLHOOK_CLOUD_*`, `SKILLHOOK_ADMIN_TOKEN`) by any name.
 - `job.artifact`: `{job_id, name, bytes, text, truncated}` inline, or `{job_id, name, uploaded: true, bytes, sha256, chunks}`. While webhook bodies may not leave the machine (`cloud.upload_payloads: false`, or the hint `upload_payloads: false`), `payload`, `event` and `prompt` answer `denied_by_policy`, and `job.get` leaves them out of `artifacts` and names them in `artifacts_withheld`.

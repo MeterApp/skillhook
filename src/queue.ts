@@ -21,7 +21,7 @@ import { deriveOutcome, resolveJobResponse } from "./response.js";
 import { AccountStateStore, BILLING_DETAIL, billingLapsed, getAccount, isLimited, nearLimitWindows, orderPool, poolFor, stateAfterRun, taskTargets, usageFromRun, usageMoved, type AccountState, type RunnerTarget } from "./accounts.js";
 import type { ReadinessCache, RunnerReadiness } from "./readiness.js";
 import { researchContext } from "./cloud/research.js";
-import { projectName } from "./follow-up.js";
+import { poolAllowed, projectName, resolveProject } from "./follow-up.js";
 import { prepareRun, resolveRunSettings } from "./run.js";
 import { buildRunEnv, claudeConfigDir } from "./runners/env.js";
 import { classifyFailure, type FailureKind, type FallbackTrigger, type JobFailure } from "./runners/failure.js";
@@ -760,6 +760,8 @@ export class JobQueue extends EventEmitter {
     // Pre-flight: a runner that is not installed or not logged in never spawns; a fallback takes over or the job fails fast.
     // With accounts, the pool's first usable account is the one that runs (and an empty pool is the same as not ready).
     const policy = fallbackPolicy(skill, config);
+    // Fleet routing reserves exactly one locally authorised seat. An ordinary fallback could run as someone else.
+    if (job.pool_seat) policy.runners = [];
     const tried = new Set<RunnerName>([running.job.runner]);
     const triedAccounts = new Set<string>();
     const sessionResume = Boolean(job.resume);
@@ -777,7 +779,7 @@ export class JobQueue extends EventEmitter {
       return;
     }
     if (pool.length) {
-      let verdict = await this.pickAccount(job.id, pool, triedAccounts);
+      let verdict = await this.pickAccount(job.id, pool, triedAccounts, job.pool_seat ? "usage_left" : undefined);
       const alternative = !verdict.account && !sessionResume && policy.on.includes("not_ready") ? await this.firstReady(job.id, policy.runners, tried, skill) : undefined;
       // Try a ready fallback first. Only otherwise stranded work waits for a due check, then
       // goes through normal authorization, readiness and reservation again exactly once.
@@ -921,6 +923,18 @@ export class JobQueue extends EventEmitter {
         return fail(message, { kind: "billing", code: "billing_lapsed", retryable: false, message });
       }
       if (running.project) assertProjectCommit(running.project.dir, running.project.commit);
+      if (job.pool_seat) {
+        const project = job.project && resolveProject(this.deps.registry, job.project, path.dirname(store.jobsDir));
+        if (!project || project.name !== job.project || !job.account || job.account !== job.account_requested ||
+            !poolAllowed(config, project.name, job.runner, job.account, job.pool_seat) ||
+            realpathSync(project.dir) !== running.workspace?.cwd) {
+          return fail("The pooled account or project is no longer authorised on this machine.");
+        }
+        const state = this.accountStates.get(job.account);
+        if (isLimited(state) || nearLimitWindows(state, config.account_policy.usage_avoid_percent)) {
+          return fail("The reserved account reached its usage threshold.", { kind: "usage_limit", retryable: false });
+        }
+      }
       prepared = prepareRun({ skill, config, research, secrets: this.deps.secrets(), fileSecrets, store, job, event: store.readEvent(job.id), cwd: running.workspace?.cwd ?? job.cwd, processEnv: this.deps.processEnv });
     } catch (error) {
       // A refusal before spawn (disk preflight, project commit, run preparation) still names a failure kind, so the

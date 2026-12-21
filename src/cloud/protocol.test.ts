@@ -17,6 +17,15 @@ const machine = { id: "m_1", hostname: "mac.local", os: "darwin", arch: "arm64",
 const status = { queue: { running: 1, queued: 0 }, running_jobs: ["20260928T120000Z-abcdef"], link: { state: "connected" as const, mode: "observe" as const, outbox_depth: 0, dropped_total: 0, watched_jobs: 0 } };
 
 describe("protocol vocabulary", () => {
+  it("requires a concrete runner and valid pair of identifiers on a pooled prompt", () => {
+    const prompt = { project: "demo", prompt: "Review the tests", pool: { account: "local", seat: "one" } };
+    for (const runner of ["codex", "claude"]) expect(parseCommandArgs("job.prompt", { ...prompt, runner })?.ok).toBe(true);
+    for (const runner of [undefined, "shell"]) expect(parseCommandArgs("job.prompt", { ...prompt, runner })?.ok).toBe(false);
+    expect(parseCommandArgs("job.prompt", { ...prompt, runner: "codex", pool: { ...prompt.pool, seat: "../other" } })?.ok).toBe(false);
+    expect(parseCommandArgs("job.prompt", { ...prompt, runner: "codex", pool: { ...prompt.pool, extra: "no" } })?.ok).toBe(false);
+    expect(parseCommandArgs("job.prompt", { project: "demo", prompt: "Review" })?.ok).toBe(true);
+  });
+
   it("matches what skillhook itself uses", () => {
     expect([...protocol.RUNNER_NAMES]).toEqual(RUNNER_NAMES);
     expect([...protocol.JOB_STATUSES]).toEqual(JOB_STATUSES);

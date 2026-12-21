@@ -5,6 +5,8 @@
 // answer.ts: the cloud commands, the CLI and the MCP tools call it; the queue is only a type here.
 import path from "node:path";
 import type { Config, RunnerName } from "./config.js";
+import type { PoolRoute } from "./cloud/protocol.js";
+import { commandAllowed } from "./cloud/config.js";
 import type { Events } from "./events.js";
 import { isTerminal, isWaitingForHuman, type JobRecord, type JobStore } from "./jobs.js";
 import { createAdhocJob } from "./manual.js";
@@ -73,6 +75,7 @@ export function resolveProject(registry: SkillRegistry, query: string, home?: st
 export interface PromptProjectInput {
   project: string;
   prompt: string;
+  pool?: PoolRoute;
   /** Who sent it, for the record and the agent. */
   by?: string;
   title?: string;
@@ -81,6 +84,15 @@ export interface PromptProjectInput {
   effort?: string;
   /** Default `api` (as `skill.run` from the cloud); the CLI says `cli`, the local MCP server `mcp`. */
   trigger?: "api" | "cli" | "mcp";
+}
+
+/** The machine opts in independently of Cloud. A suffix or a path is never a pool grant. */
+export function poolAllowed(config: Config, project: string, runner: RunnerName | undefined, account: string, seat: string): boolean {
+  const grants = config.cloud.pool_seats;
+  const grant = grants && Object.hasOwn(grants, account) ? grants[account] : undefined;
+  const local = Object.hasOwn(config.accounts, account) ? config.accounts[account] : undefined;
+  return !!(config.cloud.enabled && commandAllowed("job.prompt", config.cloud).allowed && local && !local.disabled &&
+    local.runner === runner && grant?.id === seat && grant.projects.includes(project));
 }
 
 const firstLine = (text: string, max: number) => {
@@ -99,13 +111,16 @@ export function createPromptJob(ops: { config: Config; store: JobStore; registry
   if (!prompt) throw new PromptError("invalid", "the prompt is empty", 400);
   if (prompt.length > PROMPT_MAX) throw new PromptError("invalid", `the prompt is longer than ${PROMPT_MAX} characters`, 400);
   const project = resolveProject(ops.registry, input.project, ops.home);
+  if (input.pool && (project.name !== input.project || !poolAllowed(ops.config, project.name, input.runner, input.pool.account, input.pool.seat))) {
+    throw new PromptError("invalid", "This seat is not enabled for the requested account, runner and exact project.", 400);
+  }
   const description = `A prompt sent to ${project.name}${input.by ? ` by ${input.by}` : ""}`;
   // JSON strings are valid YAML scalars: the description cannot break the frontmatter.
   const skillMd = `---\nname: prompt\ndescription: ${JSON.stringify(description)}\n---\n\n${prompt}\n`;
   const { job, skill } = createAdhocJob(ops, {
     skillMd,
     payload: { project: project.name, ...(input.by ? { by: input.by } : {}) },
-    overrides: { cwd: project.dir, ...(input.runner ? { runner: input.runner } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}) },
+    overrides: { cwd: project.dir, ...(input.pool ? { account: input.pool.account, pool_seat: input.pool.seat } : {}), ...(input.runner ? { runner: input.runner } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}) },
     trigger: input.trigger ?? "api",
     sourceMethod: "PROMPT",
     title: input.title?.trim() || firstLine(prompt, 120),
