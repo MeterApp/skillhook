@@ -28,7 +28,7 @@ export const DeviceCodeSchema = z
 export type DeviceCode = z.infer<typeof DeviceCodeSchema>;
 
 /** `POST /api/auth/device/token` once the person approved (RFC 6749, section 5.1). */
-const TokenSchema = z.object({ access_token: z.string().min(1), token_type: z.string().nullish(), scope: z.string().nullish() }).loose();
+const TokenSchema = z.object({ pairing_code: z.string().regex(/^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/).optional(), access_token: z.string().min(1).optional(), token_type: z.string().nullish(), scope: z.string().nullish() }).loose();
 
 /** What the person needs to approve the sign-in: the page (with the code in it when the cloud gives one) and the code. */
 export interface SignInPrompt {
@@ -41,6 +41,7 @@ export interface BrowserLoginOptions {
   /** The cloud, already resolved; nothing is sent to it under `SKILLHOOK_NO_CLOUD` or in plain http (`env` says). */
   url: string;
   clientName?: string;
+  expectedOrg?: string;
   /** Told once the sign-in started: show the page and the code, open the browser. */
   onPrompt: (prompt: SignInPrompt) => void | Promise<void>;
   /** The kill switch, and plain http only where it is allowed (`SKILLHOOK_CLOUD_ALLOW_INSECURE`), for the cloud and its page. */
@@ -65,13 +66,19 @@ export function defaultClientName(): string {
  * `denied`, `expired`, or what the cloud answered. Network trouble, 5xx and 429 answers only make it wait longer.
  */
 export async function browserLogin(options: BrowserLoginOptions): Promise<{ key: string; scope: string | null }> {
+  const result = await deviceLogin(options);
+  if (!result.key) throw new CloudApiError("The sign-in returned no API key.");
+  return { key: result.key, scope: result.scope };
+}
+
+export async function deviceLogin(options: BrowserLoginOptions & { pairing?: { requested_mode: "observe" | "control"; pair_only: boolean } }) {
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const now = options.now ?? Date.now;
   if (cloudDisabledByEnv(options.env)) throw new CloudApiError("SKILLHOOK_NO_CLOUD is set: nothing goes to Skillhook Cloud from this environment. Unset it to log in.", undefined, "disabled");
   if (!isSecureCloudUrl(options.url, options.env)) throw new CloudApiError(new InsecureCloudUrlError(options.url).message, undefined, "insecure_url");
   let started;
   try {
-    started = await cloudRequest(options.url, "/api/auth/device/code", { body: { client_name: options.clientName ?? defaultClientName() }, fetchImpl: options.fetchImpl, timeoutMs: 20_000 });
+    started = await cloudRequest(options.url, "/api/auth/device/code", { redirect: "error", body: { client_name: options.clientName ?? defaultClientName(), ...options.pairing }, fetchImpl: options.fetchImpl, timeoutMs: 20_000 });
   } catch (error) {
     if (!(error instanceof CloudHttpError)) throw error;
     if (error.status === 404 || error.status === 405) throw new CloudApiError(`${options.url} does not offer signing in with the browser. Log in with a key from its dashboard (Settings → API keys) instead: skillhook cloud login --url ${options.url} --key`, error.status, "unsupported");
@@ -81,6 +88,8 @@ export async function browserLogin(options: BrowserLoginOptions): Promise<{ key:
   const parsed = DeviceCodeSchema.safeParse(started.body);
   if (!parsed.success) throw new CloudApiError(`${options.url} answered POST /api/auth/device/code with something this version does not understand`, started.status, "unsupported");
   const device = parsed.data;
+  if (options.pairing && (device.requested_mode !== options.pairing.requested_mode || device.pair_only !== options.pairing.pair_only))
+    throw new CloudApiError("This cloud does not support pairing from another terminal. Update the cloud or use cloud connect --code.");
   const page = device.verification_uri_complete ?? device.verification_uri;
   // The page is opened in a browser: only a web address, and only one as safe as the cloud's own would have to be.
   if (!isSecureCloudUrl(page, options.env) || printable(page) !== page || /\s/.test(page)) throw new CloudApiError(`${options.url} gave a sign-in page that is not an https address`, started.status, "unsupported");
@@ -92,7 +101,7 @@ export async function browserLogin(options: BrowserLoginOptions): Promise<{ key:
     await sleep(interval);
     let answer;
     try {
-      answer = await cloudRequest(options.url, "/api/auth/device/token", { body: { device_code: device.device_code }, fetchImpl: options.fetchImpl, timeoutMs: 20_000 });
+      answer = await cloudRequest(options.url, "/api/auth/device/token", { redirect: "error", body: { device_code: device.device_code }, fetchImpl: options.fetchImpl, timeoutMs: 20_000 });
     } catch (error) {
       if (!(error instanceof CloudHttpError)) throw error;
       if (error.code === "authorization_pending") continue;
@@ -111,7 +120,11 @@ export async function browserLogin(options: BrowserLoginOptions): Promise<{ key:
     }
     const token = TokenSchema.safeParse(answer.body);
     if (!token.success) throw new CloudApiError(`${options.url} answered the sign-in with something this version does not understand`, answer.status, "unsupported");
-    return { key: token.data.access_token.trim(), scope: token.data.scope ?? null };
+    if (Boolean(options.pairing) !== Boolean(token.data.pairing_code) || Boolean(options.pairing?.pair_only) === Boolean(token.data.access_token))
+      throw new CloudApiError("The credentials returned did not match the requested sign-in.");
+    if (options.expectedOrg && token.data.org_slug !== options.expectedOrg)
+      throw new CloudApiError("The approving controller did not match --org. Nothing was stored or paired.");
+    return { key: token.data.access_token?.trim(), scope: token.data.scope ?? null, pairingCode: token.data.pairing_code };
   }
   throw new CloudApiError("The code expired before it was approved. Run skillhook cloud login again.", undefined, "expired");
 }

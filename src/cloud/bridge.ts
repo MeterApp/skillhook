@@ -154,7 +154,7 @@ export function buildCloudMcpServer(paths: Paths, env: NodeJS.ProcessEnv, connec
     await Promise.race([current.done, new Promise<void>((resolve) => (timer = setTimeout(resolve, seconds * 1000)))]);
     clearTimeout(timer);
   };
-  const startSignIn = async (): Promise<SignIn> => {
+  const startSignIn = async (open: boolean): Promise<SignIn> => {
     const url = resolveCloudUrl(env, loadConfig(paths).cloud, storedApiCredentials(paths, env).url);
     let prompted!: () => void;
     const shown = new Promise<void>((resolve) => (prompted = resolve));
@@ -165,7 +165,7 @@ export function buildCloudMcpServer(paths: Paths, env: NodeJS.ProcessEnv, connec
       sleep: options.sleep,
       onPrompt: (prompt) => {
         current.prompt = prompt;
-        current.opened = Boolean(options.openUrl?.(prompt.url));
+        current.opened = open && Boolean(options.openUrl?.(prompt.url));
         prompted();
       },
     })
@@ -200,7 +200,7 @@ export function buildCloudMcpServer(paths: Paths, env: NodeJS.ProcessEnv, connec
     const minutes = Math.max(1, Math.round(prompt.expiresInSeconds / 60));
     return ok(
       { connected: false, signing_in: true, cloud: current.url, url: prompt.url, code: prompt.code, browser_opened: current.opened, expires_in_seconds: prompt.expiresInSeconds },
-      `Signing in to ${current.url}. ${current.opened ? "The sign-in page is open in the person's browser on this computer" : "Give the person this link, to open in a browser where they can sign in"}: ${prompt.url}\nIt must show the code ${prompt.code}; they check that and approve (an admin or owner of the organisation, choosing the access). The code expires in ${minutes} minutes, and the key goes straight into skillhook's .env, never through this conversation. Call skillhook_cloud_setup again once they approved (wait_seconds: 60 waits for it); the Skillhook Cloud tools load as soon as they do.`,
+      `Signing in to ${current.url}. ${current.opened ? "The sign-in page is open in the person's browser on this computer" : "Give the person this link, to open in a browser where they can sign in"}: ${prompt.url}\nIt must show the code ${prompt.code}; they check that and approve (an admin or owner of the organisation, choosing the access). The code expires in ${minutes} minutes, and the key goes straight into skillhook's .env, never through this conversation. Alternatively a trusted controller can use approve_machine_setup with this code and a scope. Call skillhook_cloud_setup again once they approved (wait_seconds: 60 waits for it); the Skillhook Cloud tools load as soon as they do.`,
     );
   };
 
@@ -247,10 +247,10 @@ export function buildCloudMcpServer(paths: Paths, env: NodeJS.ProcessEnv, connec
     {
       title: "Connect Skillhook Cloud",
       description: `Connects the Skillhook Cloud tools on this computer: says what is missing, signs in with the browser when there is no working key (it opens the person's browser and returns the link and a code to show them), and loads the tools once it works. Call it again to see whether the person approved, or with wait_seconds to wait for that. ${LOGIN_HINT}`,
-      inputSchema: z.object({ wait_seconds: z.number().int().min(0).max(120).optional().describe("Wait up to this long for the person to approve a sign-in that is under way") }),
+      inputSchema: z.object({ no_browser: z.boolean().optional().describe("Skip the browser and have a trusted controller use approve_machine_setup with this code and an explicit scope"), wait_seconds: z.number().int().min(0).max(120).optional().describe("Wait up to this long for the person to approve a sign-in that is under way") }),
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
-    async ({ wait_seconds }) => {
+    async ({ wait_seconds, no_browser }) => {
       if (signIn) {
         await waitFor(signIn, wait_seconds);
         return report(signIn);
@@ -264,7 +264,7 @@ export function buildCloudMcpServer(paths: Paths, env: NodeJS.ProcessEnv, connec
       }
       if (!signInHelps(again)) return fail(new CloudApiError(`${again.problem}\n${LOGIN_HINT}`));
       if (env[CLOUD_API_KEY_ENV]?.trim()) return fail(new CloudApiError(`${again.problem}\n${CLOUD_API_KEY_ENV} is set in this MCP server's environment and wins over a key kept by signing in: fix it there, or remove it and call skillhook_cloud_setup again.`));
-      const current = await startSignIn();
+      const current = await startSignIn(!no_browser);
       await waitFor(current, wait_seconds);
       return report(current);
     },

@@ -913,6 +913,51 @@ describe("cli", () => {
     }
   });
 
+  it("authorises one controller and lets a worker request pairing with or without a CLI key, even in CI", async () => {
+    const { FakeCloud } = await import("./test-support/fake-cloud.js");
+    const fake = await FakeCloud.start();
+    const env = { SKILLHOOK_CLOUD_URL: fake.url, SKILLHOOK_NO_UPDATE_CHECK: "1", CI: "true" };
+    const home = tempHome("skillhook-controller-");
+    try {
+      const setup = io(env);
+      setup.cli.stdin = async () => "12345678";
+      const args = ["cloud", "login", "--setup", "--org", "fake", "--email", "operator@example.test", "--stdin", "--dir", home.home, "--json"];
+      expect(await main(args, setup.cli)).toBe(0);
+      expect(setup.json()).toMatchObject({ ok: true, organisation: "fake", machine_setup_until: expect.any(String) });
+      expect(readFileSync(home.envFile, "utf8")).toContain(`SKILLHOOK_CLOUD_API_KEY=${fake.apiKey}`);
+      expect(setup.out() + setup.err()).not.toContain(fake.apiKey);
+      expect(setup.out() + setup.err()).not.toContain("12345678");
+      const other = io({ ...env, SKILLHOOK_CLOUD_URL: "https://wrong.example.invalid" });
+      expect(await main([...args, "--url", "https://wrong.example.invalid"], other.cli)).toBe(1);
+      expect(other.json().error).toContain("different cloud");
+      for (const signIn of [false, true]) {
+        const target = tempHome("skillhook-target-");
+        const result = io(env);
+        result.cli.sleep = async () => {};
+        result.cli.openUrl = () => { throw new Error("Unexpected browser"); };
+        const command = signIn ? ["login", "--connect"] : ["connect"];
+        expect(await main(["cloud", ...command, "--control", "--no-browser", "--org", "fake", "--dir", target.home, "--json"], result.cli)).toBe(0);
+        expect(result.json()).toMatchObject({ ok: true, machine_id: fake.machineId, mode: "control" });
+        expect(JSON.parse(result.err()).device).toEqual({ code: "WXYZ-2345", mode: "control", ...(signIn && { scope: "fleet:read" }) });
+        const kept = readFileSync(target.envFile, "utf8");
+        expect(kept).toContain(`SKILLHOOK_CLOUD_TOKEN=${fake.token}`);
+        expect(kept.includes("SKILLHOOK_CLOUD_API_KEY=")).toBe(signIn);
+        for (const secret of [fake.token, fake.apiKey, fake.code, fake.signIns.at(-1)!.deviceCode]) expect(result.out() + result.err()).not.toContain(secret);
+      }
+      const disabled = io({ ...env, SKILLHOOK_NO_CLOUD: "1" });
+      expect(await main(["cloud", "connect", "--no-browser", "--dir", home.home, "--json"], disabled.cli)).toBe(1);
+      expect(fake.signIns).toHaveLength(2);
+      const rejected = io(env);
+      rejected.cli.sleep = async () => {};
+      const pinned = ["cloud", "connect", "--control", "--no-browser", "--dir", home.home, "--json"];
+      expect(await main(pinned, rejected.cli)).toBe(2);
+      expect(await main([...pinned, "--org", "wrong"], rejected.cli)).toBe(1);
+      expect(fake.pairs).toHaveLength(2);
+    } finally {
+      await fake.close();
+    }
+  });
+
   it("signs in with the browser: the link and the code shown, the browser opened, the key the cloud hands over kept and never printed", async () => {
     const { FakeCloud } = await import("./test-support/fake-cloud.js");
     const fake = await FakeCloud.start();
@@ -941,13 +986,13 @@ describe("cli", () => {
       expect(fake.signIns).toEqual([expect.objectContaining({ clientName: expect.stringMatching(/^skillhook CLI on \S+/), authorization: undefined, polls: 5, claimed: true })]);
       expect(fake.apiRequests).toEqual([{ method: "GET", path: "/api/v1/me", authorization: `Bearer ${fake.apiKey}` }]);
 
-      // --no-browser prints the link and opens nothing; --json keeps stdout for the answer.
+      // --no-browser gives the controller a structured request on stderr and opens nothing.
       const quiet = io(env);
       quiet.cli.openUrl = (url) => opened.push(url) > 0;
       quiet.cli.sleep = async () => {};
       expect(await main(["cloud", "login", "--no-browser", ...at, "--json"], quiet.cli)).toBe(0);
       expect(opened).toHaveLength(1);
-      expect(quiet.err()).toContain("Open the link in a browser where you can sign in.");
+      expect(JSON.parse(quiet.err())).toMatchObject({ event: "machine_setup", device: { code: "WXYZ-2345", scope: "fleet:read" } });
       expect(quiet.json()).toEqual({ ok: true, method: "browser", url: fake.url, organisation: { id: "org_fake", slug: "fake", name: "Fake Org" }, key: { id: "key_1", name: "laptop", scopes: ["fleet:run"] }, role: "member", env_file: home.envFile });
       // Nothing opens where it was not asked for: without openUrl (an embedder, these tests) the link is the way.
       const embedded = io(env);
@@ -1388,7 +1433,7 @@ describe("cli", () => {
       cli: [[], ["list"]],
       stats: [[], ["--since", "7d"]],
       config: [[], ["show"], ["get", "port"], ["set", "port", "9999"], ["unset", "runners"], ["reload"], ["path"]],
-      cloud: [[], ["connect", "--code", "ABCD-EFGH", "--control"], ["disconnect"], ["status"], ["report", "Broken", "--body", "details"], ["login", "--key", "shc_placeholder-other-key", "--url", "https://cloud.example.invalid"], ["login", "--no-browser"], ["logout"], ["overview"], ["machines"], ["jobs", "--waiting"], ["job", job], ["tools"], ["tools", "answer_job"], ["answer_job", job, "yes"], ["save-skill", "mac-mini", "hello", "--content-file", "SKILL.md"], ["secret", "mac-mini", "hello", "--force"], ["billing", "--portal"], ["upgrade", "--plan", "pro", "--yearly"]],
+      cloud: [[], ["connect", "--code", "ABCD-EFGH", "--control"], ["disconnect"], ["status"], ["report", "Broken", "--body", "details"], ["login", "--key", "shc_placeholder-other-key", "--url", "https://cloud.example.invalid"], ["login", "--no-browser"], ["connect", "--no-browser"], ["login", "--setup"], ["login", "--no-browser", "--connect"], ["approve_machine_setup"], ["logout"], ["overview"], ["machines"], ["jobs", "--waiting"], ["job", job], ["tools"], ["tools", "answer_job"], ["answer_job", job, "yes"], ["save-skill", "mac-mini", "hello", "--content-file", "SKILL.md"], ["secret", "mac-mini", "hello", "--force"], ["billing", "--portal"], ["upgrade", "--plan", "pro", "--yearly"]],
       pricing: [[], ["--json"]],
       feedback: [[], ["list", "--kind", "feature"], ["show", "12"], ["mine"], ["request", "Retry", "--body", "why"], ["report", "Broken", "--last", "--job", job], ["upvote", "12", "--remove"], ["comment", "12", "me too"]],
       review: [["--rating", "5", "--likes", "everything"]],

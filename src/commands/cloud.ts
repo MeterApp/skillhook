@@ -1,10 +1,11 @@
+import { z } from "zod";
 import { readFileSync } from "node:fs";
 import { adminRequest, findRunningServer, readServerState } from "../client.js";
 import { API_KEY_RE, CloudApiError, fleetClient, JobDetailSchema, JobListSchema, keepApiKey, loginCommand, machineNames, MachineListSchema, MeSchema, storedApiCredentials, type FleetClient, type FleetJob, type Me } from "../cloud/api.js";
 import { assertSecureCloudUrl, CLOUD_API_KEY_ENV, CLOUD_API_URL_ENV, CLOUD_PRIVATE_KEY_ENV, CLOUD_TOKEN_ENV, cloudDisabledByEnv, resolveCloudUrl, trimTrailingSlashes, truthy } from "../cloud/config.js";
-import { browserLogin, openBrowser } from "../cloud/login.js";
+import { browserLogin, defaultClientName, deviceLogin, openBrowser } from "../cloud/login.js";
 import { publicCheckoutLink } from "../cloud/pricing.js";
-import { CloudHttpError } from "../cloud/http.js";
+import { CloudHttpError, cloudRequest } from "../cloud/http.js";
 import { cloudStatus, disconnectCloud, machineInfo, pairMachine, writeLinkCredentials } from "../cloud/pair.js";
 import { ISSUE_KINDS, ISSUE_SEVERITIES, JOB_OUTCOMES, JOB_STATUSES, type IssueKind, type IssueSeverity } from "../cloud/protocol.js";
 import { generateRemoteSecret, secretNameFor } from "../cloud/remote-secret.js";
@@ -16,6 +17,10 @@ import { errorMessage, printable } from "../util.js";
 import { bool, CommandError, formatDuration, num, promptHidden, relativeTime, str, table, UsageError, type Ctx } from "./shared.js";
 
 export const CLOUD_USAGE = `Usage:
+  skillhook cloud login --setup --email ADDRESS --org SLUG [--totp] [--url URL]          authorise this admin CLI and its MCP tools for one hour of machine setup
+  skillhook cloud connect --no-browser [--org SLUG] [--control] [--url URL]                           request pairing alone from the controller
+  skillhook cloud login --no-browser [--connect [--control]] [--org SLUG] [--url URL]                 request sign-in and optionally pairing from the controller
+  skillhook cloud approve_machine_setup --devices @devices.json [--preview]             approve up to 50 short codes with individual scopes and modes
   skillhook cloud connect --code XXXX-XXXX [--url URL] [--control|--observe] [--force]   pair this machine with Skillhook Cloud (the dashboard shows the code)
   skillhook cloud connect --token TOKEN [--url URL] [--control|--observe] [--force]      pair with a machine token instead
   skillhook cloud disconnect [--keep-token]                                              stop the link, forget the pairing, revoke the token
@@ -68,13 +73,25 @@ async function cloudSubcommand(ctx: Ctx): Promise<number> {
   const config = ctx.config();
   const env = ctx.io.env;
   switch (sub) {
-    case "connect": {
-      const code = str(ctx.flags, "code");
+    case "connect":
+    case "login": {
+      const signIn = sub === "login";
+      if (signIn && !bool(ctx.flags, "connect")) return await login(ctx);
+      const request = ctx.flags.browser === false;
+      let code = str(ctx.flags, "code");
       const token = str(ctx.flags, "token");
-      if (!code && !token) throw new UsageError("Give --code (from the dashboard's pairing page) or --token", CLOUD_USAGE);
+      if (signIn && !request) throw new UsageError("--connect requires --no-browser", CLOUD_USAGE);
+      if (request && (ctx.flags.code !== undefined || ctx.flags.token !== undefined || ctx.flags.key !== undefined || ctx.flags.setup !== undefined))
+        throw new UsageError("Request pairing without --code, --token, --key or --setup", CLOUD_USAGE);
+      if (!request && !code && !token) throw new UsageError("Give --code (from the dashboard's pairing page) or --token", CLOUD_USAGE);
       if (code && token) throw new UsageError("Give either --code or --token, not both", CLOUD_USAGE);
       if (bool(ctx.flags, "control") && bool(ctx.flags, "observe")) throw new UsageError("--control and --observe exclude each other", CLOUD_USAGE);
+      if (ctx.flags.url !== undefined && !str(ctx.flags, "url")?.trim()) throw new UsageError("--url needs the cloud address", CLOUD_USAGE);
       const url = resolveCloudUrl(env, config.cloud, str(ctx.flags, "url"));
+      if (signIn && !str(ctx.flags, "url")) {
+        const kept = storedApiCredentials(ctx.paths, env);
+        if (kept.url && trimTrailingSlashes(kept.url) !== url) throw new UsageError("This key and machine use different clouds. Name the deployment with --url.", CLOUD_USAGE);
+      }
       try {
         assertSecureCloudUrl(url, env);
       } catch (error) {
@@ -83,6 +100,19 @@ async function cloudSubcommand(ctx: Ctx): Promise<number> {
       const existingToken = readEnvFile(ctx.paths.envFile)[CLOUD_TOKEN_ENV];
       if (config.cloud.enabled && config.cloud.machine_id && existingToken && !bool(ctx.flags, "force")) throw new CommandError(`Already connected to ${resolveCloudUrl(env, config.cloud)} as machine ${config.cloud.machine_id}. Use --force to pair again, or: skillhook cloud disconnect`);
       const mode = bool(ctx.flags, "control") ? "control" : "observe";
+      if (request) {
+        const expectedOrg = str(ctx.flags, "org")?.trim();
+        if (!expectedOrg && (mode === "control" || ctx.flags.org !== undefined)) throw new UsageError("Give --org SLUG to pin the approved workspace. This is required for remote control.", CLOUD_USAGE);
+        const answer = await deviceLogin({
+          url, env, expectedOrg, sleep: ctx.io.sleep, pairing: { requested_mode: mode, pair_only: !signIn },
+          onPrompt: ({ code, expiresInSeconds }) => showSetupRequest(ctx, url, code, expiresInSeconds, signIn, mode),
+        });
+        if (signIn) {
+          if (!answer.key || !API_KEY_RE.test(answer.key)) throw new CommandError("Invalid organisation key. Nothing was kept.");
+          keepApiKey(ctx.paths, answer.key, url);
+        }
+        code = answer.pairingCode;
+      }
       const state = readServerState(ctx.paths);
       // The machine's own key pair (kept across re-pairing): the cloud seals values for this machine to its public half.
       const storedKey = readEnvFile(ctx.paths.envFile)[CLOUD_PRIVATE_KEY_ENV];
@@ -97,19 +127,20 @@ async function cloudSubcommand(ctx: Ctx): Promise<number> {
       try {
         response = await pairMachine({ url, code, token, mode, machine: machineInfo(state, config.public_url), previousMachineId: config.cloud.machine_id, publicKey: keys.publicKey });
       } catch (error) {
-        if (error instanceof CloudHttpError) throw new CommandError(`Pairing with ${url} failed: ${error.code}: ${error.message}`);
+        if (error instanceof CloudHttpError) throw new CommandError(`${signIn ? "The CLI key was saved. Retry pairing alone with cloud connect --no-browser. " : ""}Pairing with ${url} failed: ${error.code}: ${error.message}`);
         throw error;
       }
       writeLinkCredentials(ctx.paths, { token: response.machine_token, machineId: response.machine_id, url, mode: response.mode, privateKey: keys.privateKey });
       const running = await findRunningServer(ctx.paths);
       if (running) await notifyReload(ctx, running.baseUrl);
       const lines = [
+        ...(signIn ? ["Signed in and saved this CLI’s organisation key."] : []),
         `Connected to ${url} as machine ${response.machine_id} (mode ${response.mode}${response.mode === "observe" ? ": the cloud can look, not act; --control at pairing or cloud.mode: control changes that" : ""}).`,
         `Dashboard: ${response.dashboard_url}`,
         running ? "The running server picks the link up within a few seconds." : "Start the server (skillhook serve, or skillhook service install) to bring the link up.",
         ...(cloudDisabledByEnv(env) ? ["SKILLHOOK_NO_CLOUD is set in this environment: the link will not start until it is unset."] : []),
       ];
-      ctx.print(printable(lines.join("\n")), { ok: true, url, machine_id: response.machine_id, mode: response.mode, dashboard_url: response.dashboard_url, account: response.account, server_running: Boolean(running) });
+      ctx.print(printable(lines.join("\n")), { ok: true, url, machine_id: response.machine_id, mode: response.mode, ...(signIn && { signed_in: true }), dashboard_url: response.dashboard_url, account: response.account, server_running: Boolean(running) });
       return 0;
     }
     case "disconnect": {
@@ -146,29 +177,6 @@ async function cloudSubcommand(ctx: Ctx): Promise<number> {
         ...(request.diagnostics ? ["Diagnostics went with it (--dry-run shows them; --no-diagnostics leaves them out)."] : []),
       ];
       ctx.print(printable(lines.join("\n")), issue);
-      return 0;
-    }
-    case "login": {
-      const url = str(ctx.flags, "url")?.trim() || undefined;
-      if (ctx.flags.url === true || (ctx.flags.url !== undefined && !url)) throw new UsageError("--url needs the cloud's address, like https://cloud.example.com", CLOUD_USAGE);
-      // The cloud named here (else the one logged in to before, else the machine's) is the one the key is checked against,
-      // kept with it, and the only one it is ever sent to: changing cloud.url later moves neither the key nor this
-      // machine's link. With two to choose from the key could be for either, and it must not be sent to the other; a
-      // machine that names no cloud has Skillhook Cloud's own, which is one of the two like any other. Signing in with
-      // the browser asks the same: the person approves on that cloud, and the key it makes goes to that cloud only.
-      const before = env[CLOUD_API_URL_ENV]?.trim() || readEnvFile(ctx.paths.envFile)[CLOUD_API_URL_ENV] || undefined;
-      const machineCloud = resolveCloudUrl(env, config.cloud);
-      if (!url && before && trimTrailingSlashes(before) !== machineCloud) throw new UsageError(`The key kept here was for ${before}, and this machine's cloud is ${machineCloud}: name the one to log in to, skillhook cloud login --url https://…`, CLOUD_USAGE);
-      if (ctx.flags.key === undefined || ctx.flags.key === false) return await browserSignIn(ctx, url ?? before);
-      let given = str(ctx.flags, "key");
-      if (!given && ctx.io.isTTY) given = await promptHidden("Organisation API key (dashboard → Settings → API keys): ");
-      if (!given) throw new UsageError("--key needs the organisation API key: --key shc_…, or --key - to read it from stdin (Settings → API keys on the dashboard); at a terminal, --key alone asks for it. Without --key, skillhook cloud login signs in with the browser", CLOUD_USAGE);
-      const key = (given === "-" ? await readStdin(ctx) : given).trim();
-      if (!API_KEY_RE.test(key)) throw new UsageError("That is not an organisation API key: those are shc_ followed by letters, digits, - and _ (Settings → API keys on the dashboard)", CLOUD_USAGE);
-      const client = fleetClient(env, config.cloud, { key, url: undefined }, { url: url ?? before });
-      const { data: me } = await client.get("/me", MeSchema);
-      keepApiKey(ctx.paths, key, client.url);
-      ctx.print(printable(loggedIn(ctx, client.url, key, me).join("\n")), { ok: true, method: "key", url: client.url, organisation: me.organisation, key: me.key, role: me.role, env_file: ctx.paths.envFile });
       return 0;
     }
     case "logout": {
@@ -289,6 +297,82 @@ function loggedIn(ctx: Ctx, url: string, key: string, me: Me): string[] {
   ];
 }
 
+function showSetupRequest(ctx: Ctx, url: string, code: string, expires: number, login: boolean, mode?: "observe" | "control") {
+  if (!/^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/.test(code)) throw new CommandError("Unexpected sign-in code format.");
+  const device = { code, ...(login && { scope: "fleet:read" }), ...(mode && { mode }) };
+  if (ctx.json) ctx.warn(JSON.stringify({ event: "machine_setup", url, expires_in: expires, device }));
+  else ctx.warn(printable(`Approve on your trusted controller for ${url} within ${expires} seconds:\n  skillhook cloud approve_machine_setup --devices '${JSON.stringify([device])}'`));
+}
+
+async function authoriseSetup(ctx: Ctx, url: string): Promise<number> {
+  const email = str(ctx.flags, "email");
+  const org = str(ctx.flags, "org");
+  if (ctx.flags.setup !== true || ctx.flags.key !== undefined || !email || !org || (!ctx.io.isTTY && !bool(ctx.flags, "stdin")))
+    throw new UsageError("Use cloud login --setup --email ADDRESS --org SLUG at a terminal (--stdin reads the email code and optional --totp on separate lines)", CLOUD_USAGE);
+  const env = ctx.io.env;
+  if (cloudDisabledByEnv(env)) throw new CommandError("SKILLHOOK_NO_CLOUD is set.");
+  assertSecureCloudUrl(url, env);
+  const credentials = storedApiCredentials(ctx.paths, env);
+  if (credentials.key) {
+    const client = apiClient(ctx);
+    if (client.url !== url) throw new CommandError("The current key belongs to a different cloud. Use a separate --dir.");
+    const { data } = await client.get("/me", MeSchema);
+    if (data.organisation.slug !== org || data.role !== "admin") throw new CommandError("The current key must be your own admin key for this organisation. Use a separate --dir for a new sign-in.");
+    ctx.warn(printable(`Every holder of admin key "${data.key.name}" will be able to set up machines for one hour. Use a separate --dir if this key is shared.`));
+  } else {
+    ctx.warn("This creates a new admin key here. Its additional setup permission expires in one hour.");
+  }
+  ctx.warn(printable(`Machine setup for ${org} on ${url} can pair machines and approve CLI keys up to admin. Those grants last until revoked.`));
+  const path = "/api/auth/device/setup";
+  try {
+    await cloudRequest(url, path, { redirect: "error", body: { action: "send", email } });
+    const lines = bool(ctx.flags, "stdin") ? (await readStdin(ctx)).trim().split(/\s+/) : undefined;
+    const otp = lines ? lines[0] : await promptHidden("Enter the code from your sign-in email (leave the link unopened): ");
+    const totp = bool(ctx.flags, "totp") ? (lines ? lines[1] : await promptHidden("Authenticator code: ")) : undefined;
+    if (!otp || !/^\d{6,8}$/.test(otp) || (bool(ctx.flags, "totp") && !/^\d{6}$/.test(totp ?? ""))) throw new CommandError("Invalid code format.");
+    const answer = await cloudRequest(url, path, { redirect: "error", token: credentials.key, body: { action: "verify", email, otp, totp, org, client_name: defaultClientName() } });
+    const result = z.object({ organisation: z.literal(org), access_token: z.string().regex(API_KEY_RE).optional(), machine_setup_until: z.iso.datetime() }).safeParse(answer.body);
+    if (!result.success || Boolean(result.data.access_token) === Boolean(credentials.key)) throw new CommandError("Unexpected machine setup response.");
+    if (result.data.access_token) keepApiKey(ctx.paths, result.data.access_token, url);
+    const until = result.data.machine_setup_until;
+    ctx.print(printable(`Machine setup enabled for ${org} until ${until}. Use skillhook cloud approve_machine_setup or restart skillhook mcp --cloud to load it.`), { ok: true, organisation: org, url, machine_setup_until: until });
+    return 0;
+  } catch (error) {
+    if (error instanceof CloudHttpError) throw new CommandError(printable(`Machine setup failed (${error.status}): ${error.message}`));
+    throw error;
+  }
+}
+
+async function login(ctx: Ctx): Promise<number> {
+  const env = ctx.io.env;
+  const config = ctx.config();
+  const url = str(ctx.flags, "url")?.trim() || undefined;
+  if (ctx.flags.url === true || (ctx.flags.url !== undefined && !url)) throw new UsageError("--url needs the cloud's address, like https://cloud.example.com", CLOUD_USAGE);
+  // The cloud named here (else the one logged in to before, else the machine's) is the one the key is checked against,
+  // kept with it, and the only one it is ever sent to: changing cloud.url later moves neither the key nor this
+  // machine's link. With two to choose from the key could be for either, and it must not be sent to the other; a
+  // machine that names no cloud has Skillhook Cloud's own, which is one of the two like any other. Signing in with
+  // the browser asks the same: the person approves on that cloud, and the key it makes goes to that cloud only.
+  const before = env[CLOUD_API_URL_ENV]?.trim() || readEnvFile(ctx.paths.envFile)[CLOUD_API_URL_ENV] || undefined;
+  const machineCloud = resolveCloudUrl(env, config.cloud);
+  if (!url && before && trimTrailingSlashes(before) !== machineCloud) throw new UsageError(`The key kept here was for ${before}, and this machine's cloud is ${machineCloud}: name the one to log in to, skillhook cloud login --url https://…`, CLOUD_USAGE);
+  if (ctx.flags.control !== undefined || ctx.flags.observe !== undefined) throw new UsageError("Pairing modes require --connect --no-browser", CLOUD_USAGE);
+  if (ctx.flags.setup !== undefined) return await authoriseSetup(ctx, resolveCloudUrl(env, config.cloud, url ?? before));
+  if (ctx.flags.org !== undefined && (!str(ctx.flags, "org")?.trim() || ctx.flags.browser !== false || ctx.flags.key !== undefined))
+    throw new UsageError("--org SLUG requires --no-browser and controller approval", CLOUD_USAGE);
+  if (ctx.flags.key === undefined || ctx.flags.key === false) return await browserSignIn(ctx, url ?? before);
+  let given = str(ctx.flags, "key");
+  if (!given && ctx.io.isTTY) given = await promptHidden("Organisation API key (dashboard → Settings → API keys): ");
+  if (!given) throw new UsageError("--key needs the organisation API key: --key shc_…, or --key - to read it from stdin (Settings → API keys on the dashboard); at a terminal, --key alone asks for it. Without --key, skillhook cloud login signs in with the browser", CLOUD_USAGE);
+  const key = (given === "-" ? await readStdin(ctx) : given).trim();
+  if (!API_KEY_RE.test(key)) throw new UsageError("That is not an organisation API key: those are shc_ followed by letters, digits, - and _ (Settings → API keys on the dashboard)", CLOUD_USAGE);
+  const client = fleetClient(env, config.cloud, { key, url: undefined }, { url: url ?? before });
+  const { data: me } = await client.get("/me", MeSchema);
+  keepApiKey(ctx.paths, key, client.url);
+  ctx.print(printable(loggedIn(ctx, client.url, key, me).join("\n")), { ok: true, method: "key", url: client.url, organisation: me.organisation, key: me.key, role: me.role, env_file: ctx.paths.envFile });
+  return 0;
+}
+
 /**
  * `skillhook cloud login` without --key: signing in with the browser (src/cloud/login.ts). The link and the code go to
  * stderr, so --json keeps stdout for the answer. The key the cloud hands over is new and that cloud's own, so it is kept
@@ -297,13 +381,18 @@ function loggedIn(ctx: Ctx, url: string, key: string, me: Me): string[] {
 async function browserSignIn(ctx: Ctx, override: string | undefined): Promise<number> {
   const env = ctx.io.env;
   const config = ctx.config();
-  if (truthy(env.CI)) throw new UsageError("Signing in with the browser needs a person at it. In CI, give the key: --key - with it on stdin, or SKILLHOOK_CLOUD_API_KEY (and SKILLHOOK_CLOUD_API_URL) in the environment", CLOUD_USAGE);
+  if (truthy(env.CI) && ctx.flags.browser !== false) throw new UsageError("Signing in with the browser needs a person at it. In CI, give the key: --key - with it on stdin, or SKILLHOOK_CLOUD_API_KEY (and SKILLHOOK_CLOUD_API_URL) in the environment", CLOUD_USAGE);
   const url = resolveCloudUrl(env, config.cloud, override);
   const { key, scope } = await browserLogin({
+    expectedOrg: str(ctx.flags, "org")?.trim(),
     url,
     env,
     sleep: ctx.io.sleep,
     onPrompt: (prompt) => {
+      if (ctx.flags.browser === false) {
+        showSetupRequest(ctx, url, prompt.code, prompt.expiresInSeconds, true);
+        if (ctx.json || ctx.flags.org !== undefined) return;
+      }
       const opened = ctx.flags.browser !== false && Boolean(ctx.io.openUrl?.(prompt.url));
       const minutes = Math.max(1, Math.round(prompt.expiresInSeconds / 60));
       ctx.warn(printable(["", `Sign in to ${url} to log this computer in:`, `  ${prompt.url}`, "", `Check that the page shows this code: ${prompt.code}`, "", `${opened ? "Opened your browser (--no-browser to skip)." : "Open the link in a browser where you can sign in."} Waiting for your approval (the code expires in ${minutes} minutes; Ctrl-C stops)…`].join("\n")));
@@ -391,9 +480,11 @@ async function callCloudTool(ctx: Ctx, given: string, at: number, ended: boolean
     if (error instanceof ToolInputError) throw new UsageError(error.message, toolUsage(tool));
     throw error;
   }
+  if (tool.name === "approve_machine_setup" && tool.allowed === false) throw new CommandError("An admin must authorise this CLI first: skillhook cloud login --setup --email ADDRESS --org SLUG");
   if (tool.allowed === false) throw new CommandError(`${tool.name} needs a key with the ${tool.scope ?? "?"} scope; this one has ${catalog.key?.scopes?.join(", ") || "?"}. Log in again and choose that access: ${loginCommand(client.url)}`);
   const result = await callTool(client, tool.name, input);
   ctx.print(renderResult(result), result);
+  if (tool.name === "approve_machine_setup" && Array.isArray(result.results) && result.results.some((entry) => entry?.error)) return 1;
   return 0;
 }
 

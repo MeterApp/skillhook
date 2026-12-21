@@ -144,6 +144,49 @@ skillhook cloud job 20260929T101500Z-a1b2c3
 skillhook cloud logout                                  # forget the key here; revoke it on the dashboard to end it
 ```
 
+### Setting up many machines
+
+An admin or owner with an existing account can sign in from a private controller terminal without a browser.
+
+```bash
+skillhook cloud login --setup --email ADDRESS --org SLUG
+```
+
+Enter the code in the sign-in email at the prompt. Leave the link unopened. Add `--totp` to enter an authenticator code as well. The terminal sends the email address, then the codes, organisation slug and CLI name to `POST /api/auth/device/setup`. Never put an email or authenticator code in chat. For a non-interactive terminal, `--stdin` reads the codes on separate lines.
+
+Setup authorises **every copy of the current admin key** for one hour. Use a dedicated `--dir` for the controller if its key is shared. With no key, setup signs you in and saves a new admin key. The extra permission expires after an hour. The admin key, issued keys and pairings last until revoked. Revoke the controller key in Settings to stop it sooner. An ordinary admin key alone cannot approve devices.
+
+On each target, run one of these commands and keep the process running. The target polls for up to ten minutes.
+
+```bash
+skillhook cloud connect --no-browser                    # pair a worker without giving it a fleet key
+skillhook cloud login --no-browser                      # CLI key only
+skillhook cloud login --no-browser --connect --control --org SLUG  # CLI key and control pairing
+```
+
+Use each printed command on the controller, or collect the requests with `--json`. Each target writes one `machine_setup` event to stderr and its final result to stdout. Check the cloud URL and collect the `device` objects in a private JSON array, for example:
+
+```json
+[
+  {"code":"ABCD-EFGH","mode":"observe"},
+  {"code":"JKLM-NPQR","scope":"fleet:read"},
+  {"code":"STUV-WXYZ","scope":"fleet:run","mode":"control"}
+]
+```
+
+```bash
+skillhook cloud approve_machine_setup --devices @devices.json --preview --json
+skillhook cloud approve_machine_setup --devices @devices.json --json
+```
+
+Use up to 50 codes per batch. A public IP can start 20 requests per ten minutes. Stagger larger groups sharing an IP. Only approve requests you initiated on trusted machines. Preview shows each self-reported name and requested actions. Set `client` to require the same name when approving. Choose `fleet:read`, `fleet:run` or `fleet:admin` per login. Choose `observe` or `control` per pairing. Pin the expected workspace on the target with `--org SLUG`. This is required for control, which allows remote execution. Both ends must opt in. Check results by zero-based position. A batch with refusals exits nonzero and successful approvals stand.
+
+The controller receives no device credentials. Only the target redeems its device code. Pairing adds the requested mode and whether a key is needed to the device request, then uses the one-time pairing code with `POST /api/agent/pair`. Start `skillhook serve` on each paired target or install its service. Check `skillhook cloud machines` on the controller.
+
+For an agent, start or restart `skillhook mcp --cloud` on the authorised controller. Its `approve_machine_setup` tool accepts the same `devices` array and optional `preview`. Hosted OAuth apps can request setup through the consent screen. A target using local MCP can request just a CLI key with `skillhook_cloud_setup` and `no_browser: true`.
+
+### Browser sign-in
+
 **Signing in.** `skillhook cloud login` signs in with the browser, as RFC 8628 has devices do: it starts a sign-in at
 the cloud (`POST /api/auth/device/code`, sending only the name this computer gives itself, `skillhook CLI on
 <hostname>`, which becomes the key's name on the dashboard), prints the page and a code, and opens the page in the
@@ -154,7 +197,7 @@ approves or cancels. Meanwhile the CLI asks `POST /api/auth/device/token` with t
 seconds more after a `slow_down`, longer while the cloud cannot answer) for at most ten minutes; its first request after
 the approval gets a new organisation API key, made by the cloud at that moment and handed over once. The link and the
 code go to stderr, so `--json` keeps stdout for the result. A cloud from before browser sign-in says so, and `--key`
-works there; in CI (`CI` set) there is nobody to approve, so it asks for `--key -` or the environment instead.
+works there. In CI, use `--no-browser` for remote approval or provide an existing key.
 
 `login` checks the key with `GET /api/v1/me` against the cloud `--url` names (else the one logged in to before, else
 this machine's cloud: `SKILLHOOK_CLOUD_URL` or `cloud.url`, which is Skillhook Cloud itself, `https://skillhook.dev`,
@@ -162,8 +205,7 @@ unless it names another; when those two differ it asks for `--url` rather than s
 it) and keeps
 both in `.env`, as `SKILLHOOK_CLOUD_API_KEY` and
 `SKILLHOOK_CLOUD_API_URL` (mode 600, the key never printed); `logout` removes them. From then on the key goes to that
-cloud and nowhere else: a `cloud.url` changed later moves neither the key nor, since login never touches it, this
-machine's link. In CI, `SKILLHOOK_CLOUD_API_KEY` in the environment takes precedence, with `SKILLHOOK_CLOUD_API_URL`
+cloud and nowhere else: a `cloud.url` changed later moves neither the key nor this machine’s link. Only explicit pairing, including `login --connect`, changes the link. In CI, `SKILLHOOK_CLOUD_API_KEY` in the environment takes precedence, with `SKILLHOOK_CLOUD_API_URL`
 there, else the cloud kept with the same key at login, else the machine's cloud. A key kept by skillhook 0.6 has no cloud
 of its own either: it goes to the machine's cloud until the next `skillhook cloud login` (`cloud status` says so). A key
 must look like one (`shc_` and then letters, digits, `-` and `_`), so a pasted second line or the machine token is

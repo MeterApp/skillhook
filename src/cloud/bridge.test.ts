@@ -179,6 +179,23 @@ describe("skillhook mcp --cloud", () => {
     for (const result of [started, again, connected]) expect(result.text).not.toContain(fake.apiKey);
   });
 
+  it("can request approval without opening the browser", async () => {
+    const fake = await FakeCloud.start();
+    clouds.push(fake);
+    const paths = tempHome("skillhook-cloud-mcp-");
+    writeConfigFile(paths, { cloud: { url: fake.url } });
+    const polls = gatedPolls();
+    let opens = 0;
+    const client = await connectMcp(buildCloudMcpServer(paths, {}, await connectCloud(paths, {}), { sleep: polls.sleep, openUrl: () => ++opens > 0 }));
+    clients.push(client);
+    const started = await client.call("skillhook_cloud_setup", { no_browser: true });
+    expect(started.data).toMatchObject({ code: "WXYZ-2345", browser_opened: false });
+    expect(started.text).toContain("approve_machine_setup");
+    expect(opens).toBe(0);
+    polls.allow(1);
+    expect((await client.call("skillhook_cloud_setup", { wait_seconds: 30 })).data).toMatchObject({ connected: true });
+  });
+
   it("starts again after a sign-in the person cancelled, and leaves a key from the environment to whoever set it", async () => {
     const fake = await FakeCloud.start();
     clouds.push(fake);
