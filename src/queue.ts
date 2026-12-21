@@ -1,4 +1,5 @@
 import type { CapacitySnapshot } from "./capacity.js";
+import { JobTrace, ResourceMonitor, type JobResources } from "./resource-trace.js";
 import type { AccountWatch } from "./account-watch.js";
 import { resumeAccount } from "./session-account.js";
 import { budgetError, meterCodex, withNestedCodex } from "./codex-meter.js";
@@ -118,6 +119,7 @@ function modelFor(target: RunnerTarget, policy: { task?: boolean }, skill: Skill
 
 interface Running {
   job: JobRecord;
+  trace?: JobTrace;
   pool?: string[];
   workspace?: { cwd: string; key: string; exclusive: boolean };
   project?: { dir: string; commit: string };
@@ -144,6 +146,7 @@ const WAIT_GRACE_MS = 30_000;
  * persisted before they are enqueued, so a crash loses nothing but the running processes.
  */
 export class JobQueue extends EventEmitter {
+  private readonly resources = new ResourceMonitor();
   private queued: JobRecord[] = [];
   private running = new Map<string, Running>();
   /** The account each job was given (by job id), so concurrent picks spread out; cleared when the job finishes. */
@@ -295,6 +298,7 @@ export class JobQueue extends EventEmitter {
   /** Stops starting new jobs and terminates running ones (they are marked interrupted). */
   async shutdown(): Promise<void> {
     this.stopping = true;
+    this.resources.stop();
     if (this.watcher) clearInterval(this.watcher);
     this.watcher = undefined;
     for (const running of this.running.values()) {
@@ -439,6 +443,12 @@ export class JobQueue extends EventEmitter {
   }
 
   private finish(job: JobRecord, patch: Partial<JobRecord>): void {
+    const trace = this.running.get(job.id)?.trace;
+    if (trace) {
+      this.resources.unwatch(trace);
+      patch.resources = structuredClone(trace.data);
+      if (!this.stopping) this.scheduleResourceCheck(job.id, trace);
+    }
     this.running.delete(job.id);
     this.accountOf.delete(job.id);
     const finished_at = nowIso();
@@ -449,6 +459,20 @@ export class JobQueue extends EventEmitter {
     this.emit("finished", updated);
     this.events.emit("job.finished", { job: updated });
     this.scheduleDispatch();
+  }
+
+  private scheduleResourceCheck(id: string, trace: JobTrace): void {
+    this.resources.checkLater(trace, () => this.deps.config.resource_tracing, (resources: JobResources) => {
+      try {
+        // Patch only the counters. A reply or resume in the meantime must survive.
+        const { store, config } = this.deps;
+        if (config.resource_tracing === "off" || !store.get(id)?.finished_at) return;
+        const job = store.update(id, { resources });
+        this.events.emit("job.updated", { job, fields: ["resources"] });
+      } catch {
+        // The job may already have expired, or the disk filled up.
+      }
+    });
   }
 
   /** Distinct pools that can serve current work. Called by the minute tick only when a billing hold exists. */
@@ -880,6 +904,10 @@ export class JobQueue extends EventEmitter {
     let prepared: ReturnType<typeof prepareRun>;
     try {
       await (this.deps.diskCheck ?? assertJobDisk)(store.jobsDir, running.workspace?.cwd ?? job.cwd ?? process.cwd(), job.runner);
+      if (config.resource_tracing === "directory" && running.workspace) {
+        running.trace ??= new JobTrace();
+        await running.trace.beginDirectory(running.workspace.cwd);
+      }
       const project = job.project ?? (skill.source.type === "project" ? projectName(skill.source.dir, path.dirname(store.jobsDir)) : undefined);
       const fileSecrets = this.deps.fileSecrets?.();
       const research = await researchContext(config.cloud, job.runner, fileSecrets, this.deps.processEnv ?? process.env, project);
@@ -1036,6 +1064,10 @@ export class JobQueue extends EventEmitter {
       child.once("error", (error) => resolve({ code: null, signal: null, error }));
       child.once("spawn", () => {
         recordInHandler({ pid: child.pid }, ["pid"]);
+        if (child.pid && config.resource_tracing !== "off" && (process.platform === "darwin" || process.platform === "linux") && !this.stopping) {
+          running.trace ??= new JobTrace();
+          this.resources.watch(running.trace, child.pid, (resources) => recordInHandler({ resources }, ["resources"]));
+        }
         if (child.stdin) {
           child.stdin.on("error", () => {
             /* the process may exit before reading stdin */
@@ -1049,6 +1081,10 @@ export class JobQueue extends EventEmitter {
     if (waitGuard) clearTimeout(waitGuard);
     running.clock = undefined;
     running.child = undefined;
+    if (running.trace) {
+      this.resources.unwatch(running.trace);
+      await running.trace.endDirectory();
+    }
     if (lineBuffer) feedLine(lineBuffer);
     await Promise.all([outFile, errFile].map((file) => new Promise((r) => (file.destroyed ? r(undefined) : file.end(r)))));
     this.readProgress(running); // the last progress lines, before the record is final

@@ -248,6 +248,14 @@ Each request carries:
 
 Every string is scrubbed of private values in `.env` before it leaves, `authorization`, cookie, signature and token headers never leave, and command lines, environments and `.env` itself never do. Events wait in `jobs/.cloud/outbox.jsonl` while the cloud is unreachable (at most `cloud.outbox_max_events`, oldest dropped first and counted); a server restart loses nothing that was spooled. On errors the link backs off exponentially up to a minute, is reported `degraded` after three failures, stops on a revoked token (`401`) or a disabled machine (`403`) until the configuration or the token changes, halves its batches on `413`, honours `429`'s retry delay and waits ten minutes on `426` (update skillhook).
 
+## Job resources
+
+Job records can include [resource traces](operations.md#reading-a-jobs-resource-trace) alongside the existing
+working directory. The machine sends numeric time samples and peaks, missed reads, optional directory sizes
+and a later survivor check with up to 12 process IDs. A long run reports roughly once per minute and at exit.
+The later check updates the same job. No process arguments, environments, individual file names or unrelated
+processes are added. Only the machine can set `resource_tracing`. Choose `off` locally to disable it.
+
 ## Accounts
 
 The dashboard shows whether each Claude Code / Codex account of `skillhook accounts` ([accounts.md](accounts.md)) can run, who it is, how much of its plan is left and what needs a person, from the events `account.changed` (an account became usable or stopped being so) and `account.updated` (a subscription lapsed, a run hit a usage limit, failed to log in or recovered, or its usage was read, by a probe or from a run), and from the read command `accounts.get` (the same report as `skillhook accounts`, or `skillhook accounts usage` with `usage: true`). A successful automatic subscription check sends a recovery event and resolves the billing alert. The link also sends the saved state of previously used accounts when it connects, including holds and resets that happened offline. For each account exactly this travels, through an allow-list (a field the accounts code adds later stays home until it is listed here):

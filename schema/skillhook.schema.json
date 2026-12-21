@@ -369,6 +369,15 @@
         "fixed"
       ]
     },
+    "resource_tracing": {
+      "default": "processes",
+      "type": "string",
+      "enum": [
+        "off",
+        "processes",
+        "directory"
+      ]
+    },
     "max_body_bytes": {
       "default": 26214400,
       "type": "integer",

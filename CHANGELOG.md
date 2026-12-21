@@ -4,6 +4,8 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- Jobs on macOS and Linux show sampled memory, CPU and process counts, with a later check for possible leftover processes. Set `resource_tracing` to `directory` for bounded disk measurements or `off` to disable.
+
 ## 0.29.8 (2026-12-21)
 
 - The daemon adapts job concurrency to host load, CPU use, available memory and server stalls. Running jobs finish normally. Queued jobs start as capacity returns. The health report shows the effective limit and reason. Set `concurrency_mode` to `fixed` to opt out.

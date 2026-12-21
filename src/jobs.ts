@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import type { RunnerName } from "./config.js";
+import type { JobResources } from "./resource-trace.js";
 import { idToDate, isJobId, newJobId } from "./ids.js";
 import type { Trigger, WebhookEvent } from "./payload.js";
 import { payloadJson } from "./prompt.js";
@@ -47,6 +48,7 @@ export interface JobRecord {
   resume_command?: string;
   cost_usd?: number;
   usage?: unknown;
+  resources?: JobResources;
   num_turns?: number;
   /** Final agent message (truncated in job.json; complete in result.md). */
   result?: string;

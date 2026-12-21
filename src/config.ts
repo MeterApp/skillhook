@@ -148,6 +148,8 @@ export const ConfigSchema = z
     concurrency: z.number().int().min(1).default(2),
     /** While serving, lower the job limit when the host is busy. Fixed always uses concurrency. */
     concurrency_mode: z.enum(["adaptive", "fixed"]).default("adaptive"),
+    /** Sample the runner and descendants. Directory adds bounded disk measurements of the job's working directory. */
+    resource_tracing: z.enum(["off", "processes", "directory"]).default("processes"),
     // 25 MiB: GitHub's largest delivery. 1 MiB refused Sentry's and GitHub's bigger events (413) until someone raised it.
     max_body_bytes: z.number().int().positive().default(26_214_400),
     /** Upper bound for `?wait=` (synchronous responses). */
