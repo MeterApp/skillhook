@@ -4,6 +4,8 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.30.1 (2026-12-21)
+
 - Directory tracing can follow descendants into sibling worktrees under locally configured parents. Numeric samples and labelled child folders appear on the same job. Cloud never receives the root mapping. Enrolled account profiles are protected from remote reconfiguration.
 
 ## 0.30.0 (2026-12-21)
