@@ -92,6 +92,9 @@ Agents
   cloud report "<title>" [--body T|--body-file F|--body -] [--kind K] [--severity S] [--job ID] [--email E] [--no-diagnostics] [--dry-run]
                                                            Report a problem to the Skillhook team from a paired machine, with its diagnostics (scrubbed)
   cloud login [--url U] [--no-browser] | logout            Sign in with the browser: the organisation API key it makes is kept here (never the machine token)
+  cloud login --setup --email ADDRESS --org SLUG          Enable machine setup for one hour as an admin, with an email code
+  cloud connect --no-browser | login --no-browser [--connect]   Request pairing, CLI access or both from another machine
+  cloud approve_machine_setup --devices @file [--preview]   Approve one or more machines by short code
   cloud login --key [shc_…|-]                              Keep a key from Settings → API keys instead (--key alone asks for it at a terminal)
   cloud overview | machines | jobs [--waiting] … | job <id>   What needs a person across the organisation; its machines and jobs
   cloud tools [tool] | <tool> [args] [--param value]…      Everything the dashboard shows and does, by name (answer_job, run_skill, get_stats, …)

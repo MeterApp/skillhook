@@ -20,6 +20,8 @@ export class CloudHttpError extends Error {
 }
 
 export interface CloudRequestOptions {
+  /** Never forward sign-in codes across a redirect. */
+  redirect?: "error";
   method?: "GET" | "POST" | "PUT";
   token?: string;
   body?: unknown;
@@ -63,7 +65,7 @@ export async function cloudRequest<T = unknown>(baseUrl: string, path: string, o
   let response: Response;
   let text: string;
   try {
-    response = await fetchImpl(`${baseUrl}${path}`, { method: options.method ?? "POST", headers, body, signal });
+    response = await fetchImpl(`${baseUrl}${path}`, { method: options.method ?? "POST", headers, body, signal, redirect: options.redirect });
     text = await boundedText(response, options.maxResponseBytes ?? 64 * 1024 * 1024, signal);
   } catch (error) {
     if (error instanceof CloudHttpError) throw error;
