@@ -148,6 +148,8 @@ export const ConfigSchema = z
     concurrency: z.number().int().min(1).default(2),
     /** While serving, lower the job limit when the host is busy. Fixed always uses concurrency. */
     concurrency_mode: z.enum(["adaptive", "fixed"]).default("adaptive"),
+    /** Sample the runner and descendants. Directory adds bounded disk measurements of the job's working directory. */
+    resource_tracing: z.enum(["off", "processes", "directory"]).default("processes"),
     // 25 MiB: GitHub's largest delivery. 1 MiB refused Sentry's and GitHub's bigger events (413) until someone raised it.
     max_body_bytes: z.number().int().positive().default(26_214_400),
     /** Upper bound for `?wait=` (synchronous responses). */
@@ -212,6 +214,11 @@ export const ConfigSchema = z
         url: z.url().default(DEFAULT_CLOUD_URL),
         /** Fetch a bounded research digest before agent runs with the local operator's Cloud login. */
         research: z.boolean().default(false),
+        /** Which local accounts may receive pooled project prompts. Only a person on this machine grants this. */
+        pool_seats: z.record(AccountNameSchema, z.object({
+          id: AccountNameSchema,
+          projects: z.array(z.string().min(1).max(4096)).min(1).max(100),
+        }).strict()).optional(),
         /** Assigned by the cloud at pairing. */
         machine_id: z.string().max(200).optional(),
         /** `observe`: the cloud may only read; `control`: it may also run skills, answer jobs, change config and restart. */

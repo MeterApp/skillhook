@@ -369,6 +369,15 @@
         "fixed"
       ]
     },
+    "resource_tracing": {
+      "default": "processes",
+      "type": "string",
+      "enum": [
+        "off",
+        "processes",
+        "directory"
+      ]
+    },
     "max_body_bytes": {
       "default": 26214400,
       "type": "integer",
@@ -632,6 +641,37 @@
         "research": {
           "default": false,
           "type": "boolean"
+        },
+        "pool_seats": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$"
+              },
+              "projects": {
+                "minItems": 1,
+                "maxItems": 100,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                }
+              }
+            },
+            "required": [
+              "id",
+              "projects"
+            ],
+            "additionalProperties": false
+          }
         },
         "machine_id": {
           "type": "string",

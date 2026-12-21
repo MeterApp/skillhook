@@ -144,6 +144,27 @@ The queue writes it to `jobs/.accounts.json` (`accounts reset <name>` forgets it
   accounts also used outside skillhook, set `account_policy.usage_poll_minutes` (for example `15`). `balanced` and
   `usage_avoid_percent` then work from current figures.
 
+## Fleet routing
+
+Use a named seat to let Cloud send a new project prompt to an eligible machine and account.
+Choose an opaque ID for each subscription or API account. Use the same ID wherever that same account is
+signed in. Never put an email, key or token in the ID. For example, to offer the local account `work`
+for a checkout listed by `skillhook projects` as `example/web`, run on each eligible machine:
+
+```sh
+skillhook config set cloud.pool_seats.work '{"id":"build-1","projects":["example/web"]}'
+```
+
+The machine must already permit `job.prompt`. The local setting is an additional restriction for pooled
+dispatches. It does not change who can send ordinary prompts. Only include trusted machines with the
+intended checkout, tools and data access. Use subscriptions only for your own permitted use. Use approved
+API or workload identities for shared services. Each provider's limits and permitted use still apply.
+
+Cloud schedules work where the login lives. The machine checks the exact project, runner, account, seat and
+usage threshold again before launch. It refuses an unavailable seat without falling back to a different
+identity. Follow-ups keep their original seat. Remove an offer with
+`skillhook config unset cloud.pool_seats.work`. This does not interrupt active jobs.
+
 ## Which runner for which work
 
 Claude Code for the coding, Codex for the audits: say it once on the machine, and name the kind of work in each skill.

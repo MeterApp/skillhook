@@ -18,7 +18,7 @@ export interface ManualRunInput {
   headers?: Record<string, string>;
   query?: Record<string, string>;
   trigger: Trigger;
-  overrides?: { runner?: RunnerName; model?: string; effort?: string; cwd?: string; account?: string };
+  overrides?: { runner?: RunnerName; model?: string; effort?: string; cwd?: string; account?: string; pool_seat?: string };
   /** Recorded on the job and the event; the caller is responsible for `rememberDelivery`. The scheduler uses `schedule:<slot>`. */
   deliveryId?: string;
   /** `source.method` on the job (default `LOCAL`; the scheduler writes `SCHEDULE`, replays `REPLAY`). */
@@ -94,6 +94,7 @@ export function createManualJob(ops: { config: Config; store: JobStore }, input:
     answer: input.resume?.answer,
     runner_reason: input.resume?.runnerReason,
     account_requested: input.overrides?.account,
+    pool_seat: input.overrides?.pool_seat,
     event,
     rawBody: input.body?.raw,
   });

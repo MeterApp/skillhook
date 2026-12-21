@@ -14,9 +14,11 @@ import type { ManagedSkills } from "./managed.js";
 import { scrubSecrets, scrubValues } from "./redact.js";
 import { projectName } from "../follow-up.js";
 import { RUNNER_NAMES, type Snapshot } from "./protocol.js";
+import type { CapacitySnapshot } from "../capacity.js";
 
 export interface SnapshotDeps {
   config: Config;
+  capacity?: CapacitySnapshot;
   /** The skillhook home, so a checkout under `<home>/repos` is named `owner/repo` (`projects[].name`). */
   home?: string;
   secrets: () => Secrets;
@@ -57,7 +59,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<Snapshot> {
     config: deps.config as unknown as Record<string, unknown>,
     ...(health ? { health: { ok: health.ok, summary: health.summary, generated_at: health.generated_at, deep: health.deep, groups: health.groups } } : {}),
     ...(readiness.length ? { runners: readiness as unknown as Snapshot["runners"] } : {}),
-    ...(stats ? { stats } : {}),
+    ...(stats || deps.capacity ? { stats: { ...stats, ...(deps.capacity ? { capacity: deps.capacity } : {}) } } : {}),
     ...(deps.managed ? { managed: deps.managed.status() } : {}),
   };
   return scrubSecrets(snapshot, scrubValues(deps.fileSecrets(), deps.config.cloud));

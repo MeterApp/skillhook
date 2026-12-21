@@ -220,6 +220,9 @@ const id = z.string().min(1).max(200);
 const iso = z.string().min(20).max(40);
 const runner = z.enum(RUNNER_NAMES);
 const runOverrides = { runner: runner.optional(), model: z.string().max(200).optional(), effort: z.string().max(50).optional() };
+const poolName = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,39}$/);
+export const PoolRouteSchema = z.object({ account: poolName, seat: poolName }).strict();
+export type PoolRoute = z.infer<typeof PoolRouteSchema>;
 /** A CLI of the machine's catalog (`skillhook clis`): the cloud names one, the machine alone knows how to install or sign it in. */
 const cliId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/);
 /** A value sealed to this machine's key (`SKILLHOOK_CLOUD_PRIVATE_KEY`): X25519 + HKDF-SHA256 + AES-256-GCM (`src/cloud/seal.ts`). */
@@ -255,7 +258,8 @@ export const COMMAND_ARGS = {
   "job.answer": z.object({ id, answer: z.string().min(1).max(20_000), option: z.string().max(200).optional(), by: z.string().max(200).optional(), resume: z.enum(["auto", "never"]).optional() }).strict(),
   "job.close": z.object({ id, reason: z.string().max(2000).optional(), by: z.string().max(200).optional() }).strict(),
   /** A prompt to a linked project, by its name (`snapshot.projects[].name`): an ad-hoc job in its directory. Since 0.24.0. */
-  "job.prompt": z.object({ project: z.string().min(1).max(4096), prompt: z.string().min(1).max(20_000), title: z.string().max(200).optional(), by: z.string().max(200).optional(), ...runOverrides }).strict(),
+  "job.prompt": z.object({ project: z.string().min(1).max(4096), prompt: z.string().min(1).max(20_000), title: z.string().max(200).optional(), by: z.string().max(200).optional(), pool: PoolRouteSchema.optional(), ...runOverrides }).strict()
+    .refine((args) => !args.pool || args.runner === "codex" || args.runner === "claude", "A pooled prompt requires claude or codex"),
   /** A follow-up on any job of a task: it reaches the task's latest job, live, queued until it ends, or as a resumed session. Since 0.24.0. */
   "job.followup": z.object({ id, message: z.string().min(1).max(20_000), by: z.string().max(200).optional() }).strict(),
   "job.progress.get": z.object({ id }).strict(),

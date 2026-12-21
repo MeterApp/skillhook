@@ -1,4 +1,5 @@
 import type { CapacitySnapshot } from "./capacity.js";
+import { JobTrace, ResourceMonitor, type JobResources } from "./resource-trace.js";
 import type { AccountWatch } from "./account-watch.js";
 import { resumeAccount } from "./session-account.js";
 import { budgetError, meterCodex, withNestedCodex } from "./codex-meter.js";
@@ -20,7 +21,7 @@ import { deriveOutcome, resolveJobResponse } from "./response.js";
 import { AccountStateStore, BILLING_DETAIL, billingLapsed, getAccount, isLimited, nearLimitWindows, orderPool, poolFor, stateAfterRun, taskTargets, usageFromRun, usageMoved, type AccountState, type RunnerTarget } from "./accounts.js";
 import type { ReadinessCache, RunnerReadiness } from "./readiness.js";
 import { researchContext } from "./cloud/research.js";
-import { projectName } from "./follow-up.js";
+import { poolAllowed, projectName, resolveProject } from "./follow-up.js";
 import { prepareRun, resolveRunSettings } from "./run.js";
 import { buildRunEnv, claudeConfigDir } from "./runners/env.js";
 import { classifyFailure, type FailureKind, type FallbackTrigger, type JobFailure } from "./runners/failure.js";
@@ -118,6 +119,7 @@ function modelFor(target: RunnerTarget, policy: { task?: boolean }, skill: Skill
 
 interface Running {
   job: JobRecord;
+  trace?: JobTrace;
   pool?: string[];
   workspace?: { cwd: string; key: string; exclusive: boolean };
   project?: { dir: string; commit: string };
@@ -144,6 +146,7 @@ const WAIT_GRACE_MS = 30_000;
  * persisted before they are enqueued, so a crash loses nothing but the running processes.
  */
 export class JobQueue extends EventEmitter {
+  private readonly resources = new ResourceMonitor();
   private queued: JobRecord[] = [];
   private running = new Map<string, Running>();
   /** The account each job was given (by job id), so concurrent picks spread out; cleared when the job finishes. */
@@ -295,6 +298,7 @@ export class JobQueue extends EventEmitter {
   /** Stops starting new jobs and terminates running ones (they are marked interrupted). */
   async shutdown(): Promise<void> {
     this.stopping = true;
+    this.resources.stop();
     if (this.watcher) clearInterval(this.watcher);
     this.watcher = undefined;
     for (const running of this.running.values()) {
@@ -439,6 +443,12 @@ export class JobQueue extends EventEmitter {
   }
 
   private finish(job: JobRecord, patch: Partial<JobRecord>): void {
+    const trace = this.running.get(job.id)?.trace;
+    if (trace) {
+      this.resources.unwatch(trace);
+      patch.resources = structuredClone(trace.data);
+      if (!this.stopping) this.scheduleResourceCheck(job.id, trace);
+    }
     this.running.delete(job.id);
     this.accountOf.delete(job.id);
     const finished_at = nowIso();
@@ -449,6 +459,20 @@ export class JobQueue extends EventEmitter {
     this.emit("finished", updated);
     this.events.emit("job.finished", { job: updated });
     this.scheduleDispatch();
+  }
+
+  private scheduleResourceCheck(id: string, trace: JobTrace): void {
+    this.resources.checkLater(trace, () => this.deps.config.resource_tracing, (resources: JobResources) => {
+      try {
+        // Patch only the counters. A reply or resume in the meantime must survive.
+        const { store, config } = this.deps;
+        if (config.resource_tracing === "off" || !store.get(id)?.finished_at) return;
+        const job = store.update(id, { resources });
+        this.events.emit("job.updated", { job, fields: ["resources"] });
+      } catch {
+        // The job may already have expired, or the disk filled up.
+      }
+    });
   }
 
   /** Distinct pools that can serve current work. Called by the minute tick only when a billing hold exists. */
@@ -736,6 +760,8 @@ export class JobQueue extends EventEmitter {
     // Pre-flight: a runner that is not installed or not logged in never spawns; a fallback takes over or the job fails fast.
     // With accounts, the pool's first usable account is the one that runs (and an empty pool is the same as not ready).
     const policy = fallbackPolicy(skill, config);
+    // Fleet routing reserves exactly one locally authorised seat. An ordinary fallback could run as someone else.
+    if (job.pool_seat) policy.runners = [];
     const tried = new Set<RunnerName>([running.job.runner]);
     const triedAccounts = new Set<string>();
     const sessionResume = Boolean(job.resume);
@@ -753,7 +779,7 @@ export class JobQueue extends EventEmitter {
       return;
     }
     if (pool.length) {
-      let verdict = await this.pickAccount(job.id, pool, triedAccounts);
+      let verdict = await this.pickAccount(job.id, pool, triedAccounts, job.pool_seat ? "usage_left" : undefined);
       const alternative = !verdict.account && !sessionResume && policy.on.includes("not_ready") ? await this.firstReady(job.id, policy.runners, tried, skill) : undefined;
       // Try a ready fallback first. Only otherwise stranded work waits for a due check, then
       // goes through normal authorization, readiness and reservation again exactly once.
@@ -880,6 +906,10 @@ export class JobQueue extends EventEmitter {
     let prepared: ReturnType<typeof prepareRun>;
     try {
       await (this.deps.diskCheck ?? assertJobDisk)(store.jobsDir, running.workspace?.cwd ?? job.cwd ?? process.cwd(), job.runner);
+      if (config.resource_tracing === "directory" && running.workspace) {
+        running.trace ??= new JobTrace();
+        await running.trace.beginDirectory(running.workspace.cwd);
+      }
       const project = job.project ?? (skill.source.type === "project" ? projectName(skill.source.dir, path.dirname(store.jobsDir)) : undefined);
       const fileSecrets = this.deps.fileSecrets?.();
       const research = await researchContext(config.cloud, job.runner, fileSecrets, this.deps.processEnv ?? process.env, project);
@@ -893,6 +923,18 @@ export class JobQueue extends EventEmitter {
         return fail(message, { kind: "billing", code: "billing_lapsed", retryable: false, message });
       }
       if (running.project) assertProjectCommit(running.project.dir, running.project.commit);
+      if (job.pool_seat) {
+        const project = job.project && resolveProject(this.deps.registry, job.project, path.dirname(store.jobsDir));
+        if (!project || project.name !== job.project || !job.account || job.account !== job.account_requested ||
+            !poolAllowed(config, project.name, job.runner, job.account, job.pool_seat) ||
+            realpathSync(project.dir) !== running.workspace?.cwd) {
+          return fail("The pooled account or project is no longer authorised on this machine.");
+        }
+        const state = this.accountStates.get(job.account);
+        if (isLimited(state) || nearLimitWindows(state, config.account_policy.usage_avoid_percent)) {
+          return fail("The reserved account reached its usage threshold.", { kind: "usage_limit", retryable: false });
+        }
+      }
       prepared = prepareRun({ skill, config, research, secrets: this.deps.secrets(), fileSecrets, store, job, event: store.readEvent(job.id), cwd: running.workspace?.cwd ?? job.cwd, processEnv: this.deps.processEnv });
     } catch (error) {
       // A refusal before spawn (disk preflight, project commit, run preparation) still names a failure kind, so the
@@ -1036,6 +1078,10 @@ export class JobQueue extends EventEmitter {
       child.once("error", (error) => resolve({ code: null, signal: null, error }));
       child.once("spawn", () => {
         recordInHandler({ pid: child.pid }, ["pid"]);
+        if (child.pid && config.resource_tracing !== "off" && (process.platform === "darwin" || process.platform === "linux") && !this.stopping) {
+          running.trace ??= new JobTrace();
+          this.resources.watch(running.trace, child.pid, (resources) => recordInHandler({ resources }, ["resources"]));
+        }
         if (child.stdin) {
           child.stdin.on("error", () => {
             /* the process may exit before reading stdin */
@@ -1049,6 +1095,10 @@ export class JobQueue extends EventEmitter {
     if (waitGuard) clearTimeout(waitGuard);
     running.clock = undefined;
     running.child = undefined;
+    if (running.trace) {
+      this.resources.unwatch(running.trace);
+      await running.trace.endDirectory();
+    }
     if (lineBuffer) feedLine(lineBuffer);
     await Promise.all([outFile, errFile].map((file) => new Promise((r) => (file.destroyed ? r(undefined) : file.end(r)))));
     this.readProgress(running); // the last progress lines, before the record is final

@@ -236,6 +236,7 @@ Once the cause is fixed (a secret pasted, a filter corrected, a skill installed)
 | `defaults.cwd` | unset | Working directory for skills that do not set one (else the skill directory). |
 | `concurrency` | `2` | Maximum jobs running at once across all skills. |
 | `concurrency_mode` | `"adaptive"` | While serving, reduce new job starts when the host is busy. Use `"fixed"` for a constant limit. See [host capacity](#host-capacity). |
+| `resource_tracing` | `"processes"` | Sample each job on macOS and Linux. Use `"directory"` to measure disk changes too or `"off"` to disable for new jobs. Set locally. |
 | `max_body_bytes` | `26214400` | Request body limit (25 MiB, GitHub's largest webhook; 1 MiB before 0.20.0, which refused large GitHub and Sentry events). |
 | `max_wait_seconds` | `120` | Upper bound for `?wait=`. |
 | `rate_limit.requests_per_minute` | `120` | Per client IP. |
@@ -305,6 +306,9 @@ skillhook config set concurrency 4
 ```bash
 skillhook config set defaults.model sonnet
 ```
+
+On a connected machine, [fleet routing](accounts.md#fleet-routing) accepts pooled project prompts only for
+the local accounts and exact linked projects listed in `cloud.pool_seats`. The default is no grants.
 
 ## Host capacity
 
@@ -567,6 +571,27 @@ An exclusive job waits for any job in the same cwd, and blocks other jobs there,
 including other skills; unrelated directories still run concurrently. The guard
 covers one server queue, not direct local processes, multiple servers or external cleanup. Outside Git, nested
 working directories are separate keys. It does not recover previously lost edits.
+
+### Reading a job's resource trace
+
+On macOS and Linux the queue takes a numeric process sample at launch and every five seconds while a job runs.
+It follows the runner's process group and observed descendants across reparenting, checks PID and start time,
+and ignores zombies. `resources` in the job record includes up to 48 points across attempts, sampled peaks
+for the simultaneous process count and summed resident bytes, and cumulative observed CPU milliseconds.
+RSS can count shared pages twice. CPU time is a lower bound. Short processes and children that detach before
+their first observation may be missed. No observations means unknown usage. A failed measurement cannot fail a job.
+
+Run `skillhook config set resource_tracing directory` to measure the working directory before and after
+execution with `du -skx`. The daemon skips the filesystem root and home directory, runs at most two scans at once,
+and gives each 1.5 seconds. A missing value means there was no measurement. A changed directory identity also breaks
+the comparison. Net change includes concurrent writers and omits caches or worktrees outside that directory.
+Run tests in a dedicated worktree for better attribution.
+
+About a minute after exit the daemon checks for processes still present and, in directory mode, retained disk use.
+The check is best effort, with at most 256 pending checks, and ends on shutdown. `after_exit` lists up to 12 PIDs
+and the group's observed size and additional CPU since the last sample. Check ownership and current state locally
+before acting. An intentionally persistent server can appear here. Skillhook never stops a process or deletes files
+based on a trace. Use `skillhook config set resource_tracing off` to disable sampling on subsequent jobs.
 
 ### Disk admission before a runner starts
 
