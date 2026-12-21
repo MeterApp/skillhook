@@ -11,7 +11,7 @@ import type { ScheduleStatus } from "../scheduler.js";
 import { skillSummary, type ServerState } from "../server.js";
 import { computeStats, parseSince } from "../stats.js";
 import type { ManagedSkills } from "./managed.js";
-import { scrubSecrets, scrubValues } from "./redact.js";
+import { configForUpload, scrubSecrets, scrubValues } from "./redact.js";
 import { projectName } from "../follow-up.js";
 import { RUNNER_NAMES, type Snapshot } from "./protocol.js";
 import type { CapacitySnapshot } from "../capacity.js";
@@ -56,7 +56,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<Snapshot> {
     skill_errors: loaded.errors.map((e) => ({ name: e.name, error: e.error })),
     projects: loaded.projects.map((p) => ({ dir: p.dir, name: projectName(p.dir, deps.home), file: p.file, hooks: p.hooks.map((h) => h.name), ...(p.error ? { error: p.error } : {}), ...(p.errors.length ? { errors: p.errors.map((e) => ({ name: e.name, error: e.error })) } : {}) })),
     schedules: (deps.schedules?.() ?? []) as unknown as Snapshot["schedules"],
-    config: deps.config as unknown as Record<string, unknown>,
+    config: configForUpload(deps.config),
     ...(health ? { health: { ok: health.ok, summary: health.summary, generated_at: health.generated_at, deep: health.deep, groups: health.groups } } : {}),
     ...(readiness.length ? { runners: readiness as unknown as Snapshot["runners"] } : {}),
     ...(stats || deps.capacity ? { stats: { ...stats, ...(deps.capacity ? { capacity: deps.capacity } : {}) } } : {}),

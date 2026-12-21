@@ -237,6 +237,7 @@ Once the cause is fixed (a secret pasted, a filter corrected, a skill installed)
 | `concurrency` | `2` | Maximum jobs running at once across all skills. |
 | `concurrency_mode` | `"adaptive"` | While serving, reduce new job starts when the host is busy. Use `"fixed"` for a constant limit. See [host capacity](#host-capacity). |
 | `resource_tracing` | `"processes"` | Sample each job on macOS and Linux. Use `"directory"` to measure disk changes too or `"off"` to disable for new jobs. Set locally. |
+| `resource_worktrees` | unset | Optional map from a short, public label to a local directory containing worktrees. Requires directory tracing. |
 | `max_body_bytes` | `26214400` | Request body limit (25 MiB, GitHub's largest webhook; 1 MiB before 0.20.0, which refused large GitHub and Sentry events). |
 | `max_wait_seconds` | `120` | Upper bound for `?wait=`. |
 | `rate_limit.requests_per_minute` | `120` | Per client IP. |
@@ -592,6 +593,27 @@ The check is best effort, with at most 256 pending checks, and ends on shutdown.
 and the group's observed size and additional CPU since the last sample. Check ownership and current state locally
 before acting. An intentionally persistent server can appear here. Skillhook never stops a process or deletes files
 based on a trace. Use `skillhook config set resource_tracing off` to disable sampling on subsequent jobs.
+
+### Following tests into another worktree
+
+If your agent creates sibling worktrees under a dedicated directory, opt into per-worktree sampling on the machine.
+
+```sh
+skillhook config set resource_tracing directory
+skillhook config set resource_worktrees.codex '~/.codex/worktrees'
+```
+
+Choose a non-sensitive label and only a parent whose child names are safe to report. Never choose a shared
+system directory. The sampler rejects the home directory, its ancestors and the filesystem root. It inspects
+the current directories of up to 64 sampled descendants at a time, using macOS `lsof` or Linux `/proc`. Each
+immediate child is one worktree. A process in `~/.codex/worktrees/ab12/repo/test` contributes to `codex/ab12`.
+Only simple child names starting with a letter or digit and containing letters, digits, periods, hyphens or
+underscores qualify. A maximum of eight configured parents and eight worktrees per job keeps this bounded.
+
+Worktree figures describe portions of the same job, so do not add them to its total. CPU deltas are assigned to
+the working directory observed at the end of the interval. Disk growth starts at first observation. A task
+can create files before it is seen or remove the whole worktree before the next scan. Busy or unavailable
+sensors leave gaps. Use `skillhook config unset resource_worktrees.codex` to disable this mapping for new runs.
 
 ### Disk admission before a runner starts
 

@@ -378,6 +378,18 @@
         "directory"
       ]
     },
+    "resource_worktrees": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,39}$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096
+      }
+    },
     "max_body_bytes": {
       "default": 26214400,
       "type": "integer",
