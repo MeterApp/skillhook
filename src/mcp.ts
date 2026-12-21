@@ -58,6 +58,9 @@ function fail(error: unknown): ToolResult {
 
 /** Where the cloud link and the organisation API key go is the person's to set, in a terminal: an agent could send them elsewhere. */
 function refuseCloudSettings(keys: string[]): void {
+  if (keys.some((key) => ["resource_tracing", "resource_worktrees"].includes(key.split(".")[0]!))) {
+    throw new Error("Resource tracing is configured by the person in a terminal with skillhook config set.");
+  }
   const cloud = keys.filter((key) => key === "cloud" || key.startsWith("cloud."));
   if (cloud.length) throw new Error(`${cloud.join(", ")}: Skillhook Cloud settings are changed by the person in a terminal (skillhook cloud connect, login, disconnect, skillhook config set), never by an agent`);
 }

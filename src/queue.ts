@@ -908,7 +908,7 @@ export class JobQueue extends EventEmitter {
       await (this.deps.diskCheck ?? assertJobDisk)(store.jobsDir, running.workspace?.cwd ?? job.cwd ?? process.cwd(), job.runner);
       if (config.resource_tracing === "directory" && running.workspace) {
         running.trace ??= new JobTrace();
-        await running.trace.beginDirectory(running.workspace.cwd);
+        await running.trace.beginDirectory(running.workspace.cwd, config.resource_worktrees);
       }
       const project = job.project ?? (skill.source.type === "project" ? projectName(skill.source.dir, path.dirname(store.jobsDir)) : undefined);
       const fileSecrets = this.deps.fileSecrets?.();

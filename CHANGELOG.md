@@ -8,6 +8,10 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 - Set up a fleet from one admin terminal or MCP connection. Approve short codes in batches for CLI sign-in, pairing or both. Workers can pair without a fleet key. Use `skillhook cloud login --setup --email ADDRESS --org SLUG` on the controller and `skillhook cloud connect --no-browser` on a worker.
 
+## 0.30.1 (2026-12-21)
+
+- Directory tracing can follow descendants into sibling worktrees under locally configured parents. Numeric samples and labelled child folders appear on the same job. Cloud never receives the root mapping. Enrolled account profiles are protected from remote reconfiguration.
+
 ## 0.30.0 (2026-12-21)
 
 - Offer a named account for specific linked projects with `cloud.pool_seats`. Pooled prompts check the seat locally and keep the same identity for follow-ups. Cloud can also read the adaptive queue's current capacity in snapshots.

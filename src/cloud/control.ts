@@ -32,7 +32,7 @@ import type { Command, CommandType } from "./protocol.js";
 import { openSealed, SealError, sealForRecipient } from "./seal.js";
 
 /** Top-level config keys the cloud may never change, whatever the mode: the bind address, what runs as the agent, and the link itself. */
-export const CLOUD_DENIED_CONFIG_KEYS = ["$schema", "host", "port", "trust_proxy", "runners", "env_passthrough", "projects", "project_refresh", "resource_tracing", "cloud"];
+export const CLOUD_DENIED_CONFIG_KEYS = ["$schema", "host", "port", "trust_proxy", "runners", "env_passthrough", "projects", "project_refresh", "resource_tracing", "resource_worktrees", "cloud"];
 
 export interface ControlDeps {
   paths: Paths;
@@ -184,6 +184,11 @@ export function createControlHandlers(deps: ControlDeps): Partial<Record<Command
       if (!keys.length) throw new CommandError("invalid_args", "nothing to change: give set and/or unset");
       const denied = keys.filter((key) => CLOUD_DENIED_CONFIG_KEYS.includes(key.split(".")[0] ?? ""));
       if (denied.length) throw new CommandError("denied_by_policy", `the cloud may not change ${denied.join(", ")} (${CLOUD_DENIED_CONFIG_KEYS.join(", ")} are changed on the machine only)`);
+      const grants = deps.config.cloud.pool_seats ?? {};
+      if (Object.keys(grants).length && keys.some((key) => key === "accounts" ||
+        (key.startsWith("accounts.") && Object.hasOwn(grants, key.split(".")[1]!)))) {
+        throw new CommandError("denied_by_policy", "Change enrolled accounts on the machine or withdraw the seat first.");
+      }
       try {
         updateConfig(deps.paths, { set: args.set, unset: args.unset });
       } catch (error) {

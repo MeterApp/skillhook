@@ -150,6 +150,10 @@ export const ConfigSchema = z
     concurrency_mode: z.enum(["adaptive", "fixed"]).default("adaptive"),
     /** Sample the runner and descendants. Directory adds bounded disk measurements of the job's working directory. */
     resource_tracing: z.enum(["off", "processes", "directory"]).default("processes"),
+    /** Local-only parent directories of worktrees. Directory mode attributes observed descendants to labelled children. */
+    resource_worktrees: z.record(AccountNameSchema, z.string().min(1).max(4096)
+      .refine((dir) => dir.startsWith("~/") || dir.startsWith("/"), "Use an absolute or home-relative directory"))
+      .refine((roots) => Object.keys(roots).length <= 8, "Use at most eight worktree parents").optional(),
     // 25 MiB: GitHub's largest delivery. 1 MiB refused Sentry's and GitHub's bigger events (413) until someone raised it.
     max_body_bytes: z.number().int().positive().default(26_214_400),
     /** Upper bound for `?wait=` (synchronous responses). */

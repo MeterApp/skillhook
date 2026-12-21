@@ -1,9 +1,10 @@
-// Only numeric observations leave the sampler. Never read argv, process environments or file names.
+// Only counters and explicitly enabled worktree labels leave the sampler. Never read argv or process environments.
 import { execFile } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { WorktreeTracker, type Usage, type WorktreeSpan } from "./worktree-trace.js";
 
 const exec = promisify(execFile);
 const options = { timeout: 1500, killSignal: "SIGKILL" as const, env: { LC_ALL: "C" }, maxBuffer: 4 * 1024 * 1024 };
@@ -25,6 +26,7 @@ export interface JobResources {
   /** CPU time actually observed across process lifetimes, including earlier attempts. */
   cpu_ms: number;
   samples: ResourcePoint[];
+  worktrees?: WorktreeSpan[];
   directory?: { before_bytes?: number; after_bytes?: number; checked_bytes?: number; checked_at?: string };
   /** A later observation, never a claim that cleanup is safe. CPU here is the increment since the last live sample. */
   after_exit?: ResourcePoint & { pids: number[] };
@@ -95,17 +97,29 @@ export class JobTrace {
   private active = new Map<number, ProcessRow>();
   private roots = new Map<number, string | undefined>();
   private directory?: { cwd: string; id: string };
+  private worktrees?: WorktreeTracker;
+  private pending?: Promise<void>;
   private stride = 1;
   private lastPublished = Date.now();
 
-  async beginDirectory(cwd: string): Promise<void> {
+  async beginDirectory(cwd: string, roots?: Record<string, string>): Promise<void> {
     if (this.data.directory) return;
-    const reading = await measureDirectory(cwd);
+    const [reading, tracker] = await Promise.all([measureDirectory(cwd),
+      roots ? WorktreeTracker.open(roots,cwd,measureDirectory).catch(() => undefined) : undefined]);
+    if (tracker) {
+      this.worktrees = tracker;
+      this.data.worktrees = tracker.spans;
+    }
     this.data.directory = { before_bytes: reading?.bytes };
     if (reading) this.directory = { cwd, id: reading.id };
   }
 
   async endDirectory(later = false): Promise<void> {
+    await this.pending;
+    await Promise.all([this.finishDirectory(later), this.worktrees?.finish(later).catch(() => { this.data.missed++; })]);
+  }
+
+  private async finishDirectory(later: boolean): Promise<void> {
     if (!this.directory || !this.data.directory) return;
     const reading = await measureDirectory(this.directory.cwd);
     if (reading?.id !== this.directory.id) return;
@@ -150,7 +164,7 @@ export class JobTrace {
     return selected;
   }
 
-  observe(rows: ProcessRow[], now: number, later = false): void {
+  observe(rows: ProcessRow[], now: number, later = false, includeWorktrees = true): Promise<void> | undefined {
     const current = this.tree(rows, later);
     if (!later && !current.size) {
       this.active.clear();
@@ -158,29 +172,38 @@ export class JobTrace {
     }
     let cpu = 0;
     let rss = 0;
+    const usage: Usage[] = [];
     for (const row of current.values()) {
       const previous = this.active.get(row.pid);
-      cpu += Math.max(0, row.cpu - (previous?.start === row.start ? previous.cpu : 0));
+      const delta = Math.max(0, row.cpu - (previous?.start === row.start ? previous.cpu : 0));
+      cpu += delta;
+      if (this.worktrees) usage.push({ pid: row.pid, rss: row.rss, delta });
       rss += row.rss;
     }
     const at = new Date(now).toISOString();
     const processes = current.size;
     this.active = current;
+    if (this.worktrees && includeWorktrees) {
+      if (this.pending) this.data.missed++;
+      else this.pending = this.worktrees.sample(usage, now, later)
+        .catch(() => { this.data.missed++; }).finally(() => { this.pending = undefined; });
+    }
     if (later) {
       this.data.after_exit = { at, processes, rss_bytes: rss, cpu_ms: cpu, pids: [...current.keys()].slice(0, 12) };
-      return;
+      return this.pending;
     }
     const data = this.data;
     data.cpu_ms += cpu;
     data.peak_rss_bytes = Math.max(data.peak_rss_bytes, rss);
     data.peak_processes = Math.max(data.peak_processes, processes);
     // Downsample the full span rather than forgetting how a long run began. Keep exact peaks separately.
-    if (data.observations++ % this.stride !== 0) return;
+    if (data.observations++ % this.stride !== 0) return this.pending;
     if (data.samples.length >= MAX_POINTS) {
       data.samples = data.samples.filter((_, index) => index % 2 === 0);
       this.stride *= 2;
     }
     data.samples.push({ at, processes, rss_bytes: rss, cpu_ms: data.cpu_ms });
+    return this.pending;
   }
 
   publishDue(now: number): boolean {
@@ -249,7 +272,7 @@ export class ResourceMonitor {
       try {
         if (mode() === "off") return;
         const [rows] = await Promise.all([this.table(), mode() === "directory" ? trace.endDirectory(true) : undefined]);
-        if (rows) trace.observe(rows, Date.now(), true);
+        if (rows) await trace.observe(rows, Date.now(), true, mode() === "directory");
         else trace.data.missed++;
         if (this.checks.has(timer)) publish(trace.data);
       } finally {
