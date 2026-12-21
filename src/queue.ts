@@ -1,3 +1,4 @@
+import type { CapacitySnapshot } from "./capacity.js";
 import type { AccountWatch } from "./account-watch.js";
 import { resumeAccount } from "./session-account.js";
 import { budgetError, meterCodex, withNestedCodex } from "./codex-meter.js";
@@ -151,6 +152,7 @@ export class JobQueue extends EventEmitter {
   private picking: Promise<unknown> = Promise.resolve();
   private stopping = false;
   private dispatchPaused = false;
+  private capacity?: CapacitySnapshot;
   private dispatchScheduled = false;
   private lastStartedWasReplay = true;
   private watcher?: NodeJS.Timeout;
@@ -171,8 +173,23 @@ export class JobQueue extends EventEmitter {
     this.scheduleDispatch();
   }
 
-  stats(): { running: number; queued: number; running_ids: string[] } {
-    return { running: this.running.size, queued: this.queued.length, running_ids: [...this.running.keys()] };
+  private get limit(): number {
+    const { concurrency, concurrency_mode } = this.deps.config;
+    return concurrency_mode === "adaptive" && this.capacity ? Math.min(concurrency, this.capacity.limit) : concurrency;
+  }
+
+  /** A reduction changes only future starts. Increasing capacity must wake queued work even without a new delivery. */
+  updateCapacity(capacity: CapacitySnapshot): void {
+    const previous = this.capacity;
+    this.capacity = capacity;
+    if (previous?.limit === capacity.limit && previous.mode === capacity.mode && previous.ceiling === capacity.ceiling) return;
+    this.deps.logger.info("job capacity changed", { ...capacity, running: this.running.size, queued: this.queued.length });
+    this.events.emit("server.capacity", { capacity, previous: previous?.limit });
+    if (this.queued.length && this.running.size < this.limit) this.scheduleDispatch();
+  }
+
+  stats(): { running: number; queued: number; running_ids: string[]; capacity?: CapacitySnapshot } {
+    return { running: this.running.size, queued: this.queued.length, running_ids: [...this.running.keys()], ...(this.capacity ? { capacity: this.capacity } : {}) };
   }
 
   isActive(id: string): boolean {
@@ -316,7 +333,7 @@ export class JobQueue extends EventEmitter {
   }
 
   private tick(): void {
-    if (this.stopping || this.dispatchPaused || this.running.size >= this.deps.config.concurrency) return;
+    if (this.stopping || this.dispatchPaused || this.running.size >= this.limit) return;
     // Resolve each skill at most once per turn. A saturated skill needs no
     // workspace filesystem checks, even if many of its webhooks are queued.
     const skills = new Map<string, Skill | undefined>();
@@ -341,7 +358,7 @@ export class JobQueue extends EventEmitter {
         this.queued.splice(index, 1);
         this.lastStartedWasReplay = replay;
         void this.execute(job, workspace);
-        if (this.queued.length && this.running.size < this.deps.config.concurrency) this.scheduleDispatch();
+        if (this.queued.length && this.running.size < this.limit) this.scheduleDispatch();
         return;
       }
     }

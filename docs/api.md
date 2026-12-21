@@ -195,6 +195,11 @@ Public: `{"ok": true, "version": "0.1.0"}`. Admin or direct local: adds `"cloud"
 { "skill": "weekly-review", "cron": "0 16 * * 5", "timezone": "America/New_York", "catch_up": "latest", "overlap": "skip", "enabled": true, "webhook": false, "next_due": "2026-09-25T20:00:00.000Z", "last_slot": "2026-09-18T20:00:00.000Z", "last_fired_at": "2026-09-18T20:00:09.120Z", "last_job": "20260918T200009Z-k3x9q2", "last_status": "succeeded", "skipped": 0 }
 ```
 
+When serving, the admin queue also includes `capacity` with `mode`, configured `ceiling`, effective
+`limit`, and `reason` (`configured`, `load`, `cpu`, `memory`, `stall` or `recovering`). Available signals are
+`load_per_cpu`, `cpu_busy_percent`, `memory_available_percent` and `recent_stall_ms`. Running jobs may
+temporarily exceed a lowered limit. See [host capacity](operations.md#host-capacity).
+
 The CLI and MCP server use this route to detect a running server, and `skillhook schedules list` prefers its live `schedules` over the state file.
 
 ## `GET /health/checks`
@@ -461,6 +466,7 @@ A `text/event-stream` of the server's event bus. Each message carries `id` (the 
 
 | Type | `data` |
 |---|---|
+| `server.capacity` | `{capacity, previous?}` on the first reading and changes to the job limit, ceiling or mode. `previous` is the prior limit. Local only. |
 | `server.started`, `server.stopping` | `{state}` (the `server.json` record) and `{reason, running}` |
 | `job.queued`, `job.started`, `job.finished` | `{job}` |
 | `job.updated` | `{job, fields}`: `pid`, `session_id`, `resume_command` captured while running; `runner`, `runner_requested`, `runner_reason` when a fallback runner takes over; `attempts` when a run is repeated |

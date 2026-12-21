@@ -2,6 +2,7 @@
 // on the event bus and in the log before a job trips over it), reads the usage windows every
 // `account_policy.usage_poll_minutes` when that is set (each account's own CLI asks its provider; off by default), and
 // with `account_policy.notify: desktop` shows a notification when an account stops being usable or recovers.
+import type { CapacitySnapshot } from "./capacity.js";
 import { claudeBillingRefusal } from "./runners/failure.js";
 import { collectAccounts } from "./account-report.js";
 import { checkClaudeSubscription } from "./account-probe.js";
@@ -31,6 +32,7 @@ export interface AccountWatchDeps {
   tickMs?: number;
   /** Only the pools that queued or running work can use. */
   demand?: () => string[][];
+  capacity?: () => CapacitySnapshot | undefined;
   /** Stand-in for the desktop notifier in tests. */
   notify?: (title: string, body: string) => void;
 }
@@ -232,7 +234,7 @@ export class AccountWatch {
     if (usage) this.lastPoll = this.lastReadiness;
     try {
       const secrets = this.deps.secrets();
-      const report = await collectAccounts({ config: this.deps.config, home: this.deps.paths.home, secrets, baseEnv: this.deps.baseEnv(), skills: this.deps.registry.list().skills, store: this.deps.store, states: new AccountStateStore(this.deps.paths.jobsDir), readiness: this.deps.readiness, refresh: true, usage, events: this.deps.events });
+      const report = await collectAccounts({ capacity: this.deps.capacity?.(), config: this.deps.config, home: this.deps.paths.home, secrets, baseEnv: this.deps.baseEnv(), skills: this.deps.registry.list().skills, store: this.deps.store, states: new AccountStateStore(this.deps.paths.jobsDir), readiness: this.deps.readiness, refresh: true, usage, events: this.deps.events });
       for (const view of report.accounts) {
         const serious = view.attention.filter((a) => a.level === "fail");
         if (serious.length) this.deps.logger.warn("account needs attention", { account: view.name, status: view.status, problems: serious.map((a) => a.message), fix: serious[0]?.fix });

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { assertJobDisk } from "./disk.js";
-import { describe, expect, it } from "vitest";
+import { capacityTarget } from "./capacity.js";
+import { describe, expect, it, vi } from "vitest";
 import { loadConfig } from "./config.js";
 import { loadSecrets } from "./env.js";
 import { JobStore } from "./jobs.js";
@@ -13,6 +14,50 @@ import { SkillError } from "./skills.js";
 import { FAKE_CLAUDE, HUNG_CLAUDE, tempHome, writeConfigFile } from "./test-support/helpers.js";
 
 const SHELL_SKILL = '---\nname: adhoc-shell\ndescription: Ad-hoc shell skill.\nskillhook:\n  runner: shell\n  shell:\n    command: ["sh", "-c", "echo adhoc-ran; cat"]\n---\nBody\n';
+
+describe("capacity-aware dispatch", () => {
+  it("leaves active jobs alone, wakes queued work on recovery and never overrides a restart drain", async () => {
+    const paths = tempHome("skillhook-capacity-");
+    writeConfigFile(paths, { concurrency: 4 });
+    const config = loadConfig(paths);
+    const store = new JobStore(paths.jobsDir, { maxJobs: 100, dedupeWindowSeconds: 60 });
+    const release: (() => void)[] = [];
+    const queue = new JobQueue({
+      store, config, registry: new SkillRegistry(paths.skillsDir), secrets: () => ({}), logger: silentLogger,
+      diskCheck: async () => new Promise<void>((resolve) => { release.push(resolve); }),
+    });
+    const limits: number[] = [];
+    queue.events.on("server.capacity", ({ data }) => { limits.push(data.capacity.limit); });
+    const jobs = ["first", "second", "third", "fourth"].map((name) => createAdhocJob({ config, store }, { skillMd: SHELL_SKILL.replace("adhoc-shell", name), payload: {} }).job);
+    try {
+      queue.updateCapacity(capacityTarget(config, { load_per_cpu: 2 }));
+      for (const job of jobs) queue.enqueue(job);
+      await vi.waitFor(() => expect(release).toHaveLength(2));
+      queue.updateCapacity(capacityTarget(config, { load_per_cpu: 10 }));
+      queue.updateCapacity(capacityTarget(config, { load_per_cpu: 11 }));
+      expect(queue.stats()).toMatchObject({ running: 2, queued: 2, capacity: { limit: 1, ceiling: 4, reason: "load" } });
+      release[0]!();
+      expect((await queue.waitFor(jobs[0]!.id, 5000))?.status).toBe("succeeded");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(queue.stats()).toMatchObject({ running: 1, queued: 2 });
+      queue.updateCapacity(capacityTarget(config, { load_per_cpu: 2 }));
+      await vi.waitFor(() => expect(release).toHaveLength(3));
+      expect(await queue.drain(0)).toBe(2);
+      queue.updateCapacity(capacityTarget(config, {}));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(queue.stats()).toMatchObject({ running: 2, queued: 1 });
+      queue.resumeDispatch();
+      await vi.waitFor(() => expect(release).toHaveLength(4));
+      for (const finish of release) finish();
+      const results = await Promise.all(jobs.map((j) => queue.waitFor(j.id, 5000)));
+      expect(results.map((j) => j?.status)).toEqual(jobs.map(() => "succeeded"));
+      expect(limits).toEqual([2, 1, 2, 4]);
+    } finally {
+      for (const finish of release) finish();
+      await queue.shutdown();
+    }
+  });
+});
 
 describe("JobQueue with ad-hoc jobs", () => {
   it("fails visibly before spawning a shell when disk admission rejects the job", async () => {

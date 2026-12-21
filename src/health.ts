@@ -3,6 +3,7 @@
 // last run and missing `env:` names. `runDoctor` is `runHealth` without the deep checks. `HealthCache` keeps one report
 // per flavour for the server (`GET /health/checks`), coalesces concurrent calls and emits `health.changed`.
 import { statfsSync } from "node:fs";
+import { mapProbes, type CapacitySnapshot } from "./capacity.js";
 import { diskStatus } from "./disk.js";
 import { findRunningServer, localBaseUrl, probeServer } from "./client.js";
 import { CLOUD_TOKEN_ENV, cloudDisabledByEnv, isSecureCloudUrl, resolveCloudUrl } from "./cloud/config.js";
@@ -85,7 +86,7 @@ export interface HealthOptions {
   /** Read systemd lingering (tests). Default: `loginctl show-user`. */
   linger?: () => Promise<"yes" | "no" | "unknown">;
   /** Facts of the server this runs inside, instead of probing it over HTTP. */
-  live?: () => { started_at: string; queue: { running: number; queued: number }; stalls?: StallSummary };
+  live?: () => { started_at: string; queue: { running: number; queued: number; capacity?: CapacitySnapshot }; stalls?: StallSummary };
   /** Swap and the processes holding the most memory. Default: `sysctl`/`/proc/meminfo` and `ps`. */
   memory?: () => Promise<MemoryFacts | undefined>;
   /** For the slow probes (`claude mcp list` connects to every server, `codex doctor`). Default 20 s. */
@@ -190,6 +191,7 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
   const started = Date.now();
   const env = options.env ?? process.env;
   const deep = options.deep ?? true;
+  const probeCapacity = options.live?.().queue.capacity;
   const network = options.network ?? true;
   const checks: Check[] = [];
   const check = (group: HealthGroup, name: string, status: CheckStatus, detail: string, hint?: string, data?: Record<string, unknown>) => {
@@ -359,14 +361,12 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
   }
   // Each configuration directory skills name is its own login: one that is logged out sends its skills to the fallback.
   if (config && claudeDirs.size) {
-    const probes = await Promise.all(
-      [...claudeDirs].map(async ([dir, skills]) => {
-        const dirEnv = withClaudeConfigDir(probeEnv, dir);
-        const probe = await probeClaude(config.runners.claude.command, { env: dirEnv, deep: false, timeoutMs });
-        const refused = probe.found && probe.auth.loggedIn && !claudeKey && claudeAuth !== "api_key" && claudeMethod(probe.auth.method) === "subscription" && (await claudeLoginWorks(config.runners.claude.command, withClaudeAuth(dirEnv, claudeAuth), timeoutMs)) === false;
-        return { dir, skills, probe, refused };
-      }),
-    );
+    const probes = await mapProbes([...claudeDirs], probeCapacity, async ([dir, skills]) => {
+      const dirEnv = withClaudeConfigDir(probeEnv, dir);
+      const probe = await probeClaude(config.runners.claude.command, { env: dirEnv, deep: false, timeoutMs });
+      const refused = probe.found && probe.auth.loggedIn && !claudeKey && claudeAuth !== "api_key" && claudeMethod(probe.auth.method) === "subscription" && (await claudeLoginWorks(config.runners.claude.command, withClaudeAuth(dirEnv, claudeAuth), timeoutMs)) === false;
+      return { dir, skills, probe, refused };
+    });
     for (const { dir, skills, probe, refused } of probes) {
       const name = `claude ${displayPath(dir)}`;
       const used = `${skills.length} skill(s): ${skills.join(", ")}`;
@@ -399,7 +399,7 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
     const states = new AccountStateStore(paths.jobsDir).all();
     const usedBy = new Map<string, string[]>();
     for (const skill of loaded.skills) if (skill.enabled) for (const name of poolFor(skill, config, resolveRunSettings(skill, config).runner)) usedBy.set(name, [...(usedBy.get(name) ?? []), skill.name]);
-    const results = await Promise.all(accounts.map(async (account) => ({ account, readiness: await checkAccountReadiness(account, config, probeEnv, secrets) })));
+    const results = await mapProbes(accounts, probeCapacity, async (account) => ({ account, readiness: await checkAccountReadiness(account, config, probeEnv, secrets) }));
     for (const { account, readiness } of results) {
       const state = states[account.name] ?? {};
       const skills = usedBy.get(account.name) ?? [];
@@ -417,7 +417,7 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
     // the `claude mcp` / `codex mcp` rows below.
     if (deep) {
       const probed = results.filter(({ account, readiness }) => readiness.ready && !billingLapsed(states[account.name]) && !account.disabled && account.kind !== "api_key" && !account.defaultDir);
-      const listings = await Promise.all(probed.map(async ({ account }) => ({ account, mcp: await probeAccountMcp(account, { command: config.runners[account.runner].command, env: withAccountEnv(probeEnv, account, secrets), timeoutMs }) })));
+      const listings = await mapProbes(probed, probeCapacity, async ({ account }) => ({ account, mcp: await probeAccountMcp(account, { command: config.runners[account.runner].command, env: withAccountEnv(probeEnv, account, secrets), timeoutMs }) }));
       for (const { account, mcp } of listings) {
         const as = `skillhook accounts exec ${account.name} --`;
         if (mcp.error && !mcp.servers.length) check("tools", `account ${account.name} mcp`, "skip", mcp.error, `skillhook accounts show ${account.name} --mcp`, { account: account.name });
@@ -533,6 +533,12 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
     serverRunning = true;
     linkStatus = options.cloud?.() ?? null;
     check("skillhook", "server", "ok", `this server (v${VERSION}), up ${formatUptime((Date.now() - Date.parse(live.started_at)) / 1000)}, ${live.queue.running} running / ${live.queue.queued} queued`, undefined, { base_url: baseUrl, started_at: live.started_at, queue: live.queue });
+    const capacity = live.queue.capacity;
+    if (capacity) {
+      const reduced = capacity.limit < capacity.ceiling;
+      const detail = `${capacity.mode} concurrency, ${capacity.limit} of ${capacity.ceiling} slots (${capacity.reason}), ${live.queue.running} running, ${live.queue.queued} queued`;
+      check("skillhook", "job capacity", reduced ? "warn" : "ok", detail, reduced ? "Running jobs finish normally. Skillhook raises the limit as the machine recovers." : undefined, { ...capacity });
+    }
     if (live.stalls) {
       const row = responsivenessCheck(live.stalls);
       check("skillhook", "responsiveness", row.status, row.detail, row.hint, { ...live.stalls });

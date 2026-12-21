@@ -361,6 +361,14 @@
       "minimum": 1,
       "maximum": 9007199254740991
     },
+    "concurrency_mode": {
+      "default": "adaptive",
+      "type": "string",
+      "enum": [
+        "adaptive",
+        "fixed"
+      ]
+    },
     "max_body_bytes": {
       "default": 26214400,
       "type": "integer",

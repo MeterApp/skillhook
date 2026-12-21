@@ -234,7 +234,8 @@ Once the cause is fixed (a secret pasted, a filter corrected, a skill installed)
 | `defaults.effort` | unset | Effort for skills that do not set one. |
 | `defaults.timeout_seconds` | `900` | Timeout for skills that do not set one. |
 | `defaults.cwd` | unset | Working directory for skills that do not set one (else the skill directory). |
-| `concurrency` | `2` | Jobs running at once across all skills. |
+| `concurrency` | `2` | Maximum jobs running at once across all skills. |
+| `concurrency_mode` | `"adaptive"` | While serving, reduce new job starts when the host is busy. Use `"fixed"` for a constant limit. See [host capacity](#host-capacity). |
 | `max_body_bytes` | `26214400` | Request body limit (25 MiB, GitHub's largest webhook; 1 MiB before 0.20.0, which refused large GitHub and Sentry events). |
 | `max_wait_seconds` | `120` | Upper bound for `?wait=`. |
 | `rate_limit.requests_per_minute` | `120` | Per client IP. |
@@ -305,6 +306,29 @@ skillhook config set concurrency 4
 skillhook config set defaults.model sonnet
 ```
 
+## Host capacity
+
+`skillhook serve` uses `concurrency` as a ceiling. In adaptive mode it samples the host's one-minute
+load per logical CPU and recent CPU use every 5 seconds. Every 15 seconds it checks available memory
+through macOS `kern.memorystatus_level` or Linux `MemAvailable`. It also responds immediately to a
+late event-loop timer. Missing readings are ignored. The strongest constraint sets the target.
+
+| Target | Load per CPU | CPU busy | Memory available | Event-loop delay in the last 30 seconds |
+|---|---|---|---|---|
+| Half the ceiling | ≥ 1.5 | ≥ 95% | < 15% | |
+| Quarter of the ceiling | ≥ 2.5 | | < 10% | ≥ 2 seconds |
+| One job | ≥ 4 | | < 5% | ≥ 10 seconds |
+
+Fractions round up. A reduction never interrupts a running job. New work stays queued until there
+is room. The daemon adds back at most one slot every 15 seconds and wakes queued work as slots
+return. Per-skill concurrency, workspace locks and restart drains still apply. Background account
+and health sweeps also limit their parallel CLI probes while the job limit is reduced.
+
+Check `skillhook health --json` for the **job capacity** row, or read `queue.capacity` on the local
+`GET /health` endpoint. The daemon logs limit changes. To return to fixed concurrency without a
+restart, run `skillhook config set concurrency_mode fixed`. To restore adaptive behavior, run
+`skillhook config set concurrency_mode adaptive`. Other processes and CI workers keep their own limits.
+
 ## Doctor
 
 `skillhook doctor` prints one line per check with a hint for anything that is not ok, and exits 1 when a check fails. `--json` returns `{checks, ok, summary, public_url, server}`.
@@ -314,6 +338,7 @@ skillhook config set defaults.model sonnet
 | `node` | Node >= 22 | | older Node |
 | `disk` | under 85% used and at least 20 GiB free | at least 85% used | at least 90% used or under 20 GiB free (`skip` when it cannot be read) |
 | `memory` (macOS, Linux) | the swap in use, beside the RAM, and the three processes holding the most memory | swap of 20 % of the RAM or more (and over 2 GiB); on Linux half the swap; on macOS less than 20 % free (`kern.memorystatus_level`) | swap of 40 % of the RAM or more; on Linux 90 % of the swap or less than 5 % of memory available; on macOS less than 10 % free. The host pages, which stalls the server and every job; the hint names the usual fix (restart the process holding the most, such as a system daemon that grew for days). macOS adds swap as it needs it, so only Linux is judged by how full the swap is |
+| `job capacity` (inside `serve`) | configured concurrency available | temporary reduction under host pressure or gradual recovery | — |
 | `responsiveness` (inside `serve`) | the server's event loop never waited 2 s or more in the last hour | stalls shorter than 10 s | a stall of 10 s or more: webhooks waited longer than senders such as GitHub wait, and schedules fired late. Each stall is also a `server was blocked` line in the log. Skillhook Cloud raises a `health_failing` alert on it |
 | `version` | this is the latest skillhook | a newer version is on npm (hint: `skillhook update --install`) | (`skip` when the check is disabled or the registry does not answer) |
 | `home` / `config` | home exists and `skillhook.json` parses (or defaults apply) | | home missing; invalid config |

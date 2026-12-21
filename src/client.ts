@@ -18,7 +18,7 @@ export interface HealthResponse {
   version: string;
   uptime_seconds?: number;
   /** Only present for admin/local callers. */
-  queue?: { running: number; queued: number; running_ids: string[] };
+  queue?: { running: number; queued: number; running_ids: string[]; capacity?: import("./capacity.js").CapacitySnapshot };
   /** The cloud link's status (admin/local callers of a server that runs one); null when the server has no link. */
   cloud?: import("./cloud/link.js").LinkStatusView | null;
   /** Only present for admin/local callers, and only when the server runs the scheduler. */

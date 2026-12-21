@@ -93,6 +93,12 @@ describe("runHealth", () => {
     expect(text).toContain(`${report.summary.fail} failures`);
   });
 
+  it("explains the live concurrency reduction without failing health for a busy host", async () => {
+    const capacity = { mode: "adaptive", ceiling: 8, limit: 2, reason: "load", load_per_cpu: 3 } as const;
+    const report = await runHealth(home(), { ...OFFLINE, deep: false, live: () => ({ started_at: new Date().toISOString(), queue: { running: 4, queued: 7, capacity } }) });
+    expect(byName(report, "job capacity")).toMatchObject({ status: "warn", detail: expect.stringContaining("2 of 8 slots (load)"), data: capacity });
+  });
+
   it("stays quick without deep, reads the login state from the CLIs' config directories and describes a live server", async () => {
     const paths = home();
     const quick = await runHealth(paths, { ...OFFLINE, deep: false, live: () => ({ started_at: new Date(Date.now() - 3_600_000).toISOString(), queue: { running: 1, queued: 2 } }) });

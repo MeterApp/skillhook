@@ -28,6 +28,7 @@ import { DaemonSentry } from "../sentry.js";
 import { MissingEnvTracker, secretSetFix, skillEnvStatus } from "../env-check.js";
 import { installDaemonErrorReporting } from "../daemon-errors.js";
 import { bool, num, str, type Ctx } from "./shared.js";
+import { CapacityMonitor } from "../capacity.js";
 import { LoopMonitor } from "../loop-monitor.js";
 
 export const SERVE_USAGE = `Usage: skillhook serve [--port N] [--host H] [--log-level debug|info|warn|error] [--pretty]
@@ -85,7 +86,7 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
   const readiness = new ReadinessCache({ config: () => config, env: () => baseRunEnv({ secrets: secrets(), fileSecrets: readEnvFile(ctx.paths.envFile), processEnv: ctx.io.env }), secrets, ttlMs: () => config.health.readiness_cache_seconds * 1000, events });
   // Skills Skillhook Cloud assigns to this machine (docs/cloud.md#cloud-managed-skills): idle until cloud.managed_skills is on.
   const managed = new ManagedSkills({ paths: ctx.paths, config, secrets, logger, events, registry, env: ctx.io.env });
-  const accounts: AccountWatch = new AccountWatch({ demand: () => queue.accountDemand(), config, paths: ctx.paths, events, logger, readiness, registry, store, secrets, baseEnv: () => baseRunEnv({ secrets: secrets(), fileSecrets: readEnvFile(ctx.paths.envFile), processEnv: ctx.io.env }) });
+  const accounts: AccountWatch = new AccountWatch({ demand: () => queue.accountDemand(), capacity: () => queue.stats().capacity, config, paths: ctx.paths, events, logger, readiness, registry, store, secrets, baseEnv: () => baseRunEnv({ secrets: secrets(), fileSecrets: readEnvFile(ctx.paths.envFile), processEnv: ctx.io.env }) });
   const queue = new JobQueue({ store, config, registry, secrets, fileSecrets: () => readEnvFile(ctx.paths.envFile), logger, events, readiness, managed, accountWatch: accounts });
   const scheduler = new Scheduler({ registry, store, queue, config, logger, events });
   // Follow-ups sent while a job was queued or running continue its session once it ends (src/follow-up.ts).
@@ -98,7 +99,14 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
   const startedAt = new Date().toISOString();
   let link: CloudLink | undefined;
   // A stall is the whole server waiting (usually the host paging): say so in the log and in the health report.
-  const loop = new LoopMonitor({ onStall: (stall) => logger.warn("server was blocked", { ms: stall.ms, since: stall.at }) });
+  const capacity = new CapacityMonitor(config, (snapshot) => queue.updateCapacity(snapshot));
+  const loop = new LoopMonitor({ onStall: (stall) => {
+    capacity.stall(stall.ms);
+    logger.warn("server was blocked", { ms: stall.ms, since: stall.at });
+  } });
+  events.on("config.changed", ({ data }) => {
+    if (data.applied.includes("concurrency") || data.applied.includes("concurrency_mode")) capacity.sample();
+  });
   const health = new HealthCache(ctx.paths, { ttlMs: () => config.health.cache_seconds * 1000, options: () => ({ env: ctx.io.env, timeoutMs: config.health.probe_timeout_seconds * 1000, live: () => ({ started_at: startedAt, queue: queue.stats(), stalls: loop.summary() }), cloud: () => link?.status() }), events });
   let shuttingDown = false;
   let removeFatalHandlers = () => {};
@@ -117,6 +125,7 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
     scheduler.stop();
     accounts.stop();
     loop.stop();
+    capacity.stop();
     clis.stopAll();
     server.close();
     await link?.stop(reason);
@@ -158,12 +167,13 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
   store.deferPruning((error) => logger.warn("job retention failed", { error: errorMessage(error) }));
   const recovered = store.recoverOnStartup();
   if (recovered.interrupted.length) logger.warn("marked jobs interrupted from a previous run", { jobs: recovered.interrupted.map((j) => j.id) });
+  capacity.start();
   for (const job of recovered.queued) queue.enqueue(job);
   accounts.start();
   loop.start();
 
   await new Promise<void>((resolve, reject) => {
-    const onStartupError = (error: Error) => { scheduler.stop(); accounts.stop(); reject(error); };
+    const onStartupError = (error: Error) => { scheduler.stop(); accounts.stop(); loop.stop(); capacity.stop(); reject(error); };
     server.once("error", onStartupError);
     server.listen(port, host, () => { server.removeListener("error", onStartupError); resolve(); });
   });
@@ -259,6 +269,7 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
       server.close();
       scheduler.stop();
       accounts.stop();
+      capacity.stop();
       void queue.drain(0);
     },
   });
