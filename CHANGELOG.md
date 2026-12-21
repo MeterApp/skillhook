@@ -4,6 +4,8 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.30.0 (2026-12-21)
+
 - Offer a named account for specific linked projects with `cloud.pool_seats`. Pooled prompts check the seat locally and keep the same identity for follow-ups. Cloud can also read the adaptive queue's current capacity in snapshots.
 
 - Jobs on macOS and Linux show sampled memory, CPU and process counts, with a later check for possible leftover processes. Set `resource_tracing` to `directory` for bounded disk measurements or `off` to disable.
