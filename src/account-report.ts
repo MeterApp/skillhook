@@ -2,6 +2,7 @@
 // ran on it, which skills use it, what needs a person (each item with the command that fixes it) and, when asked, the
 // MCP servers, connectors and plugins its runs get (src/account-mcp.ts). The same
 // `collectAccounts` answers `skillhook accounts`, `GET /accounts`, the MCP tool `list_accounts` and the health report.
+import { mapProbes, type CapacitySnapshot } from "./capacity.js";
 import { probeAccountMcp, type AccountMcp } from "./account-mcp.js";
 import { probeAccount } from "./account-probe.js";
 import { AccountStateStore, BILLING_DETAIL, billingFix, billingLapsed, defaultLoginDir, isLimited, listAccounts, peakUsage, poolFor, refNames, windowUsed, type AccountIdentity, type AccountKind, type AccountRunner, type AccountState, type AccountUsage, type ResolvedAccount } from "./accounts.js";
@@ -77,6 +78,7 @@ export interface AccountsReport {
 
 export interface CollectAccountsInput {
   config: Config;
+  capacity?: CapacitySnapshot;
   /** The skillhook directory (`<home>/accounts/<name>` is where managed accounts live). */
   home: string;
   secrets: Secrets;
@@ -221,8 +223,8 @@ export async function collectAccounts(input: CollectAccountsInput): Promise<Acco
   }
   const defaultFor = (name: string): RunnerName[] => (["claude", "codex"] as const).filter((runner) => refNames(config.defaults.accounts?.[runner]).includes(name));
 
-  const views = await Promise.all(
-    accounts.map(async (account): Promise<{ account: ResolvedAccount; readiness: RunnerReadiness; state: AccountState }> => {
+  const views = await mapProbes(
+    accounts, input.capacity, async (account): Promise<{ account: ResolvedAccount; readiness: RunnerReadiness; state: AccountState }> => {
       let readiness: RunnerReadiness;
       try {
         readiness = input.readiness ? await input.readiness.get(account.runner, { account, refresh: input.refresh }) : await checkAccountReadiness(account, config, input.baseEnv, input.secrets);
@@ -254,7 +256,7 @@ export async function collectAccounts(input: CollectAccountsInput): Promise<Acco
         }
       }
       return { account, readiness, state };
-    }),
+    },
   );
 
   // Two login accounts logged in as the same person are one account twice.

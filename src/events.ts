@@ -1,6 +1,7 @@
 // In-process event bus for `serve`. The queue, scheduler, registry and server publish state changes here;
 // `GET /events` (SSE), `GET /jobs/<id>/events` and, later, the cloud link subscribe. A listener that throws
 // is logged and never breaks the publisher, and there is no listener cap (every `?wait=` request adds one).
+import type { CapacitySnapshot } from "./capacity.js";
 import type { AccountState } from "./accounts.js";
 import type { SkillsSyncReport } from "./cloud/managed.js";
 import type { DeliveryRecord } from "./delivery-log.js";
@@ -17,6 +18,7 @@ import { errorMessage, nowIso } from "./util.js";
 
 export interface EventMap {
   "server.started": { state: ServerState };
+  "server.capacity": { capacity: CapacitySnapshot; previous?: number };
   "server.stopping": { reason: string; running: number };
   /** Every request to `/hooks/<skill>`, whatever became of it (see `DeliveryRecord.outcome`). */
   "delivery.received": { delivery: DeliveryRecord };
@@ -54,7 +56,7 @@ export interface EventMap {
 
 export type EventType = keyof EventMap;
 
-export const EVENT_TYPES: EventType[] = ["server.started", "server.stopping", "delivery.received", "job.queued", "job.started", "job.updated", "job.cancelled", "job.finished", "job.progress", "job.waiting_human", "job.answered", "schedule.registered", "schedule.fired", "schedule.skipped", "skill.changed", "skills.synced", "health.changed", "runners.changed", "account.changed", "account.updated", "config.changed"];
+export const EVENT_TYPES: EventType[] = ["server.started", "server.stopping", "server.capacity", "delivery.received", "job.queued", "job.started", "job.updated", "job.cancelled", "job.finished", "job.progress", "job.waiting_human", "job.answered", "schedule.registered", "schedule.fired", "schedule.skipped", "skill.changed", "skills.synced", "health.changed", "runners.changed", "account.changed", "account.updated", "config.changed"];
 
 export interface SkillhookEvent<K extends EventType = EventType> {
   /** Increases by one per event in this process; `GET /events` sends it as the SSE id. */

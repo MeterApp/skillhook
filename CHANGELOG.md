@@ -4,6 +4,8 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- The daemon adapts job concurrency to host load, CPU use, available memory and server stalls. Running jobs finish normally. Queued jobs start as capacity returns. The health report shows the effective limit and reason. Set `concurrency_mode` to `fixed` to opt out.
+
 ## 0.29.7 (2026-12-20)
 
 - Shell and Claude jobs now report nested Codex CLI calls and token usage in job details and stats. Set `runners.codex.daily_budget` to limit direct and nested invocations per UTC day, or to zero to pause them.
