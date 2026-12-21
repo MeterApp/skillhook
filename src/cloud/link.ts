@@ -28,7 +28,7 @@ import type { ManagedSkills } from "./managed.js";
 import { CommandLedger, Outbox } from "./outbox.js";
 import { machineInfo } from "./pair.js";
 import { LIMITS, PROTOCOL_VERSION, SyncResponseSchema, type CloudEventType, type CommandType, type EventEnvelope, type Hints, type LinkReason, type LinkState, type LinkStatus, type SyncRequest, type SyncResponse } from "./protocol.js";
-import { accountStateForUpload, capText, readinessForUpload, redactUpload, scrubSecrets, scrubValues } from "./redact.js";
+import { accountStateForUpload, capText, configForUpload, readinessForUpload, redactUpload, scrubSecrets, scrubValues } from "./redact.js";
 import { INGRESS_HEADER, SOCKET_HEADER, WorkSocket } from "./socket.js";
 import { threadedDriver } from "./socket-driver.js";
 import { buildSnapshot } from "./snapshot.js";
@@ -546,7 +546,7 @@ export class CloudLink {
       }
       case "config.changed": {
         const { changed, applied, restart_required, pending_restart, config } = as("config.changed").data;
-        data = { changed, applied, restart_required, pending_restart, config };
+        data = { changed, applied, restart_required, pending_restart, config: configForUpload(config) };
         break;
       }
       case "health.changed": {

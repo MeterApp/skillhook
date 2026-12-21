@@ -7,7 +7,13 @@ import { expandTilde } from "../util.js";
 const MIN_SECRET_LENGTH = 8;
 export const REDACTED = "[redacted]";
 /** Keys never uploaded, whatever object they sit in. */
-const DROPPED_KEYS = new Set(["command", "env", "argv", "stdin", "resume_command"]);
+const DROPPED_KEYS = new Set(["command", "env", "argv", "stdin", "resume_command", "resource_worktrees"]);
+
+export function configForUpload(config: object): Record<string, unknown> {
+  const out = { ...config } as Record<string, unknown>;
+  delete out.resource_worktrees;
+  return out;
+}
 
 /** Only explicitly public configuration names may bypass value scrubbing; credentials never may. */
 export function isPublicEnvName(name: string): boolean {

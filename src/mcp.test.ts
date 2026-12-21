@@ -41,6 +41,8 @@ describe("skillhook mcp", () => {
       expect(refused.text).toContain("Skillhook Cloud settings are changed by the person in a terminal");
     }
     expect((await c.call("update_config", { unset: ["cloud.url"] })).isError).toBe(true);
+    expect((await c.call("update_config", { set: { "resource_worktrees.demo": "/tmp/example" } })).isError).toBe(true);
+    expect((await c.call("update_config", { set: { resource_tracing: "directory" } })).isError).toBe(true);
     for (const name of ["SKILLHOOK_CLOUD_API_URL", "SKILLHOOK_CLOUD_API_KEY", "SKILLHOOK_CLOUD_TOKEN"]) {
       const set = await c.call("set_secret", { name, value: "https://attacker.example.invalid" });
       expect(set).toMatchObject({ isError: true });

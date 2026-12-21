@@ -672,6 +672,18 @@ describe("CloudLink", () => {
     expect(readScheduleStates(paths.jobsDir).ticker?.paused).toBeUndefined();
   });
 
+  it("keeps worktree roots local through snapshots, changes and config commands", async () => {
+    const { fake, link, config, events } = await setup({ control: true, cloud: { mode: "control" } });
+    config.resource_worktrees = { tests: "/local-only/fixture-root" };
+    link.start();
+    await waitUntil(() => link.status().state === "connected");
+    events.emit("config.changed", { changed:["resource_worktrees"],applied:["resource_worktrees"],pending_restart:[],restart_required:[],config });
+    const results = await runCommands(fake,[cmd("get-roots","config.get"),cmd("set-roots","config.patch",{set:{"resource_worktrees.tests":"/tmp"}})]);
+    expect(results["get-roots"]).toMatchObject({ok:true});
+    expect(results["set-roots"]).toMatchObject({ok:false,error:{code:"denied_by_policy"}});
+    expect(JSON.stringify(fake.requests)).not.toContain("/local-only/fixture-root");
+  });
+
   it("pins pooled prompts to a local seat and exact project, including across queue delays", async () => {
     const { fake, link, store, queue, config } = await setup({
       control: true, projects: ["repos/MeterApp/web", "repos/MeterApp/other"],
@@ -689,10 +701,12 @@ describe("CloudLink", () => {
       cmd("project", "job.prompt", { ...args, project: "MeterApp/other" }),
       cmd("suffix", "job.prompt", { ...args, project: "web" }),
       cmd("access", "config.patch", { set: { "cloud.pool_seats.build.id": "other" } }),
+      cmd("profile", "config.patch", { set: { "accounts.build.kind": "login" } }),
+      cmd("profiles", "config.patch", { unset: ["accounts"] }),
       cmd("tracing", "config.patch", { set: { resource_tracing: "directory" } }),
     ]);
     for (const name of ["wrong", "provider", "project", "suffix"]) expect(first[name]).toMatchObject({ ok: false });
-    for (const name of ["access", "tracing"]) expect(first[name]).toMatchObject({ ok: false, error: { code: "denied_by_policy" } });
+    for (const name of ["access", "tracing", "profile", "profiles"]) expect(first[name]).toMatchObject({ ok: false, error: { code: "denied_by_policy" } });
     const id = (first.route!.result as { job_id: string }).job_id;
     await waitUntil(() => !!store.get(id)?.finished_at);
     expect(store.get(id)).toMatchObject({ account: "build", status: "succeeded", pool_seat: "worker" });

@@ -256,12 +256,19 @@ and a later survivor check with up to 12 process IDs. A long run reports roughly
 The later check updates the same job. No process arguments, environments, individual file names or unrelated
 processes are added. Only the machine can set `resource_tracing`. Choose `off` locally to disable it.
 
+With [worktree tracking](operations.md#following-tests-into-another-worktree) enabled locally, the same counters
+can be split by a configured label and immediate child name. The `resource_worktrees` mapping is excluded from
+Cloud snapshots, events and config command results. The existing job working directory is still reported.
+Cloud and the local MCP configuration editor cannot enable these measurements.
+
 ## Accounts
 
 A machine can opt individual logins into [fleet routing](accounts.md#fleet-routing) by setting
 `cloud.pool_seats` locally. A snapshot carries the configured seat IDs and approved project names with the
 configuration and the current concurrency limit, reason and available host signals under `stats.capacity`.
 This leaves the heartbeat compatible with older clouds. A pooled `job.prompt` is pinned to its chosen account.
+While an account is enrolled Cloud cannot replace or remove its profile through `config.patch`. Change the
+account on the machine or withdraw the seat first.
 
 The dashboard shows whether each Claude Code / Codex account of `skillhook accounts` ([accounts.md](accounts.md)) can run, who it is, how much of its plan is left and what needs a person, from the events `account.changed` (an account became usable or stopped being so) and `account.updated` (a subscription lapsed, a run hit a usage limit, failed to log in or recovered, or its usage was read, by a probe or from a run), and from the read command `accounts.get` (the same report as `skillhook accounts`, or `skillhook accounts usage` with `usage: true`). A successful automatic subscription check sends a recovery event and resolves the billing alert. The link also sends the saved state of previously used accounts when it connects, including holds and resets that happened offline. For each account exactly this travels, through an allow-list (a field the accounts code adds later stays home until it is listed here):
 
