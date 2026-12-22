@@ -12,8 +12,16 @@ function executable(file: string): boolean {
   try { accessSync(file, constants.X_OK); return true; } catch { return false; }
 }
 
+/** The wrapper ships in the package, so it is absent while npm replaces an installed version under a running server. */
+export class MeterMissingError extends Error {
+  constructor() { super("Skillhook Codex meter is missing or not executable"); }
+}
+export function meterInstalled(): boolean {
+  return executable(path.join(meter, "codex"));
+}
+
 /** Called immediately before a real spawn, never during previews or readiness probes. */
-export function meterCodex(runner: RunnerName, dir: string, env: Record<string, string>, configured?: number): boolean {
+export function meterCodex(runner: RunnerName, dir: string, env: Record<string, string>, configured?: number, installed = meterInstalled): boolean {
   const limit = env.SKILLHOOK_CODEX_DISABLED === "1" || env.SKILLHOOK_CODEX_DAILY_BUDGET === "0" ? 0 : configured;
   delete env.SKILLHOOK_CODEX_DAILY_BUDGET;
   if (limit !== undefined) env.SKILLHOOK_CODEX_DAILY_BUDGET = String(limit);
@@ -26,7 +34,7 @@ export function meterCodex(runner: RunnerName, dir: string, env: Record<string, 
   const dirs = (env.PATH ?? "").split(path.delimiter).filter((p) => p && p !== meter);
   const real = dirs.filter(path.isAbsolute).map((p) => path.join(p, "codex")).find(executable);
   if (!real && limit === undefined) return true;
-  if (!executable(path.join(meter, "codex"))) throw new Error("Skillhook Codex meter is missing or not executable");
+  if (!installed()) throw new MeterMissingError();
   env.SKILLHOOK_CODEX_EXECUTABLE = real ?? "";
   env.PATH = [meter, ...dirs].join(path.delimiter);
   return true;

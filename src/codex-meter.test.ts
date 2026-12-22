@@ -6,7 +6,7 @@ import { loadConfig } from "./config.js";
 import { JobStore } from "./jobs.js";
 import { silentLogger } from "./logger.js";
 import { createAdhocJob } from "./manual.js";
-import { JobQueue } from "./queue.js";
+import { JobQueue, type QueueDeps } from "./queue.js";
 import { SkillRegistry } from "./registry.js";
 import { computeStats, formatStats } from "./stats.js";
 import { tempHome } from "./test-support/helpers.js";
@@ -36,13 +36,14 @@ case " $* " in *" fail "*) exit 8 ;; esac
   const store = new JobStore(paths.jobsDir, { maxJobs: 100, dedupeWindowSeconds: 60 });
   const registry = new SkillRegistry(paths.skillsDir);
   const processEnv = { PATH: [paths.home, path.dirname(process.execPath), "/bin", "/usr/bin"].join(":"), HOME: paths.home };
-  const run = async (command?: string) => {
+  const run = async (command?: string, deps: Partial<QueueDeps> = {}, during?: (queue: JobQueue, id: string) => void) => {
     const spec = command ? "  runner: shell\n  shell:\n    command: " + JSON.stringify(["sh", "-c", command]) : "  runner: codex";
     const skillMd = `---\nname: measure\ndescription: test\nskillhook:\n${spec}\n---\nBody\n`;
     const { job } = createAdhocJob({ config, store }, { skillMd, payload: {} });
-    const queue = new JobQueue({ store, config, registry, processEnv, secrets: () => ({}), logger: silentLogger });
+    const queue = new JobQueue({ store, config, registry, processEnv, secrets: () => ({}), logger: silentLogger, ...deps });
     try {
       queue.enqueue(job);
+      during?.(queue, job.id);
       return (await queue.waitFor(job.id, 10000))!;
     } finally {
       await queue.shutdown();
@@ -79,6 +80,28 @@ describe("Codex accounting", () => {
     expect(await run("codex exec a & codex exec b & wait")).toMatchObject({ usage: { nested_codex: { blocked: 1, calls: 1 } } });
     expect(await run()).toMatchObject({ status: "failed", failure: { kind: "budget" } });
     expect(readFileSync(marker, "utf8").trim().split("\n")).toHaveLength(2);
+  });
+  it("waits while an update replaces the package, then runs the job once", async () => {
+    const { run, marker } = fixture();
+    let checks = 0;
+    expect(await run("codex exec example", { meterInstalled: () => ++checks > 2 })).toMatchObject({ status: "succeeded", usage: { nested_codex: { calls: 1 } } });
+    expect(checks).toBeGreaterThan(2);
+    expect(readFileSync(marker, "utf8").trim().split("\n")).toHaveLength(1);
+  });
+  it("still blocks a zero budget after the wait, and never starts the job when the package stays missing", async () => {
+    const { run, marker, paths } = fixture(0);
+    let checks = 0;
+    expect(await run("codex exec example", { meterInstalled: () => ++checks > 2 })).toMatchObject({ status: "failed", usage: { nested_codex: { blocked: 1, calls: 0 } } });
+    const ran = path.join(paths.home, "command-ran");
+    expect(await run(`echo x > "${ran}"`, { meterInstalled: () => false, meterWaitMs: 20 })).toMatchObject({ status: "failed", failure: { kind: "budget", message: "Skillhook Codex meter is missing or not executable" } });
+    expect(existsSync(ran)).toBe(false);
+    expect(existsSync(marker)).toBe(false);
+  });
+  it("lets a waiting job be cancelled", async () => {
+    const { run, marker } = fixture();
+    const job = await run("codex exec example", { meterInstalled: () => false }, (queue, id) => setTimeout(() => queue.cancel(id), 300));
+    expect(job.status).toBe("cancelled");
+    expect(existsSync(marker)).toBe(false);
   });
   it("rolls over at UTC midnight and refuses symlinked usage", () => {
     const { paths } = fixture();

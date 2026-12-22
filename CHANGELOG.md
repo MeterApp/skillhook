@@ -4,6 +4,8 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- Jobs that start while npm replaces the skillhook package wait up to ten minutes for it instead of failing with "Codex meter is missing". A budget or pause on Codex still applies after the wait.
+
 ## 0.31.0 (2026-12-21)
 
 - Set up a fleet from one admin terminal or MCP connection. Approve short codes in batches for CLI sign-in, pairing or both. Workers can pair without a fleet key. Use `skillhook cloud login --setup --email ADDRESS --org SLUG` on the controller and `skillhook cloud connect --no-browser` on a worker.
