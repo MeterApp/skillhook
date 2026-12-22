@@ -126,6 +126,8 @@ interface Running {
   child?: ChildProcess;
   cancelled: boolean;
   timedOut: boolean;
+  /** Admitted as the one shell job past a reduced limit: it waits for room before it may become an agent run. */
+  pastLimit?: boolean;
   /** Bytes of `progress.jsonl` already turned into record updates and events. */
   progressOffset: number;
   /** The timeout clock, once the process runs: paused while the agent waits for a person. */
@@ -181,6 +183,15 @@ export class JobQueue extends EventEmitter {
     return concurrency_mode === "adaptive" && this.capacity ? Math.min(concurrency, this.capacity.limit) : concurrency;
   }
 
+  /** What may start now. While the host's load holds the limit under the configured concurrency, long agent runs can
+   * fill every slot for an hour; one shell job at a time still starts, so relays and host guards keep running. */
+  private get opening(): "any" | "shell" | undefined {
+    const { size } = this.running;
+    if (size < this.limit) return "any";
+    if (size >= this.deps.config.concurrency) return undefined;
+    return [...this.running.values()].some(({ job, pastLimit }) => pastLimit || job.runner === "shell") ? undefined : "shell";
+  }
+
   /** A reduction changes only future starts. Increasing capacity must wake queued work even without a new delivery. */
   updateCapacity(capacity: CapacitySnapshot): void {
     const previous = this.capacity;
@@ -188,7 +199,7 @@ export class JobQueue extends EventEmitter {
     if (previous?.limit === capacity.limit && previous.mode === capacity.mode && previous.ceiling === capacity.ceiling) return;
     this.deps.logger.info("job capacity changed", { ...capacity, running: this.running.size, queued: this.queued.length });
     this.events.emit("server.capacity", { capacity, previous: previous?.limit });
-    if (this.queued.length && this.running.size < this.limit) this.scheduleDispatch();
+    if (this.queued.length && this.opening) this.scheduleDispatch();
   }
 
   stats(): { running: number; queued: number; running_ids: string[]; capacity?: CapacitySnapshot } {
@@ -337,7 +348,8 @@ export class JobQueue extends EventEmitter {
   }
 
   private tick(): void {
-    if (this.stopping || this.dispatchPaused || this.running.size >= this.limit) return;
+    const opening = this.opening;
+    if (this.stopping || this.dispatchPaused || !opening) return;
     // Resolve each skill at most once per turn. A saturated skill needs no
     // workspace filesystem checks, even if many of its webhooks are queued.
     const skills = new Map<string, Skill | undefined>();
@@ -348,6 +360,7 @@ export class JobQueue extends EventEmitter {
     for (const replay of [!this.lastStartedWasReplay, this.lastStartedWasReplay]) {
       for (const [index, job] of this.queued.entries()) {
         if ((job.trigger === "replay") !== replay) continue;
+        if (opening === "shell" && job.runner !== "shell") continue;
         if (!skills.has(job.skill)) {
           try { skills.set(job.skill, this.deps.registry.get(job.skill)); }
           catch { skills.set(job.skill, undefined); }
@@ -362,7 +375,7 @@ export class JobQueue extends EventEmitter {
         this.queued.splice(index, 1);
         this.lastStartedWasReplay = replay;
         void this.execute(job, workspace);
-        if (this.queued.length && this.running.size < this.limit) this.scheduleDispatch();
+        if (this.queued.length && this.opening) this.scheduleDispatch();
         return;
       }
     }
@@ -675,9 +688,17 @@ export class JobQueue extends EventEmitter {
     while (Date.now() < until && !running.cancelled && !this.stopping) await new Promise((r) => setTimeout(r, Math.min(100, until - Date.now())));
   }
 
+  /** A shell job admitted past the limit that now runs an agent (a fallback, a new definition) first waits until it fits. */
+  private async roomForAgent(running: Running): Promise<void> {
+    if (!running.pastLimit || running.job.runner === "shell") return;
+    while (this.running.size > this.limit && !running.cancelled && !this.stopping) await this.backoff(running, 1000);
+    running.pastLimit = false;
+    if (this.queued.length && this.opening) this.scheduleDispatch();
+  }
+
   private async execute(job: JobRecord, workspace?: Running["workspace"]): Promise<void> {
     const { store, config, registry, logger } = this.deps;
-    const running: Running = { job: workspace ? { ...job, cwd: workspace.cwd } : job, workspace, cancelled: false, timedOut: false, progressOffset: 0 };
+    const running: Running = { job: workspace ? { ...job, cwd: workspace.cwd } : job, workspace, cancelled: false, timedOut: false, progressOffset: 0, pastLimit: this.running.size >= this.limit };
     this.running.set(job.id, running);
     this.ensureWatcher();
 
@@ -841,6 +862,11 @@ export class JobQueue extends EventEmitter {
     let retriesLeft = retry?.attempts ?? 0;
     const attempts: JobAttempt[] = [];
     while (true) {
+      await this.roomForAgent(running);
+      if (running.cancelled || this.stopping) {
+        this.finish(running.job, { status: this.stopping ? "interrupted" : "cancelled", error: "stopped before the runner started", ...(attempts.length ? { attempts: [...attempts] } : {}) });
+        return;
+      }
       const attempt = await this.attempt(running, skill, attempts.length);
       this.recordAccount(running.job, attempt);
       const kind = attempt.failure?.kind;

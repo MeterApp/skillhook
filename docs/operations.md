@@ -326,7 +326,9 @@ late event-loop timer. Missing readings are ignored. The strongest constraint se
 
 Fractions round up. A reduction never interrupts a running job. New work stays queued until there
 is room. The daemon adds back at most one slot every 15 seconds and wakes queued work as slots
-return. Per-skill concurrency, workspace locks and restart drains still apply. Background account
+return. While the limit is reduced, one `shell` job at a time may still start beyond it, up to
+`concurrency`, so relays and host guards keep running behind long agent jobs. If that job falls
+back to an agent runner, it waits until the agent fits. Per-skill concurrency, workspace locks and restart drains still apply. Background account
 and health sweeps also limit their parallel CLI probes while the job limit is reduced.
 
 Check `skillhook health --json` for the **job capacity** row, or read `queue.capacity` on the local

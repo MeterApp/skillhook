@@ -4,6 +4,10 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.31.1 (2026-12-22)
+
+- While host load reduces the job limit, one `shell` job at a time can still start, up to `concurrency`. Long agent jobs no longer hold back webhook relays and host guards.
+
 ## 0.31.0 (2026-12-21)
 
 - Set up a fleet from one admin terminal or MCP connection. Approve short codes in batches for CLI sign-in, pairing or both. Workers can pair without a fleet key. Use `skillhook cloud login --setup --email ADDRESS --org SLUG` on the controller and `skillhook cloud connect --no-browser` on a worker.
