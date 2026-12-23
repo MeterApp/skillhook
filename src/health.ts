@@ -215,7 +215,7 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
     const free = Number(stat.bavail) * Number(stat.bsize);
     const total = Number(stat.blocks) * Number(stat.bsize);
     const status = diskStatus(free, total);
-    check("system", "disk", status, `${gib(free)} GiB free of ${gib(total)} GiB (${Math.round((1 - free / total) * 100)}% used) for ${paths.home}`, status !== "ok" ? `${free < AGENT_DISK_MINIMUM ? "below the 20 GiB agent jobs need, so they are refused" : "agent jobs still run (they need 20 GiB free); this warns from 85% used and fails from 90%"}: free regenerable caches or completed worktrees` : undefined, { free_bytes: free, total_bytes: total });
+    check("system", "disk", status, `${gib(free)} GiB free of ${gib(total)} GiB (${Math.floor((1 - free / total) * 100)}% used) for ${paths.home}`, status !== "ok" ? `${free < AGENT_DISK_MINIMUM ? "below the 20 GiB agent jobs need, so they are refused" : "agent jobs still run (they need 20 GiB free); this warns from 85% used and fails from 90%"}: free regenerable caches or completed worktrees` : undefined, { free_bytes: free, total_bytes: total });
   } catch (error) {
     check("system", "disk", "skip", `could not read free space: ${errorMessage(error)}`);
   }
@@ -588,6 +588,8 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
       const linger = service.platform === "systemd" && service.installed ? await (options.linger ?? lingerStatus)() : undefined;
       const data = { platform: service.platform, installed: service.installed, running: service.running, pid: service.pid ?? null, ...(service.home ? { home: service.home, other_home: service.other_home } : {}), run_mode: runMode, ...(linger ? { linger } : {}) };
       const modeNote = runMode === "foreground" ? "; this server runs outside it (started by hand: it stops with its terminal)" : "";
+      // `service install` refuses here, so no other row may recommend it.
+      if (service.other_home) for (const row of checks) if (row.hint) row.hint = row.hint.replace("skillhook serve   (or: skillhook service install)", `skillhook serve --dir ${paths.home}`);
       if (service.other_home) check("skillhook", "service", "skip", `none for this home; the ${service.platform} service on this machine serves ${service.home}${modeNote}`, `a user has one skillhook service: run this home with skillhook serve --dir ${paths.home}`, data);
       else if (service.running && linger === "no") check("skillhook", "service", "warn", `${service.platform} running (pid ${service.pid}), but lingering is off: it stops when you log out${modeNote}`, `run: loginctl enable-linger ${userInfo().username}`, data);
       else check("skillhook", "service", service.running ? "ok" : service.installed ? "warn" : "skip", service.running ? `${service.platform} running (pid ${service.pid})${modeNote}` : service.installed ? `${service.platform} installed but not running` : runMode === "foreground" ? "not installed; this server was started by hand and stops with its terminal" : "not installed", service.running ? undefined : "run: skillhook service install", data);

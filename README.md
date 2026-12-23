@@ -128,7 +128,7 @@ A sleeping machine cannot take a request, whichever tunnel it uses. A hosted URL
 4. `skillhook cloud machines` shows the machine's name, then `skillhook cloud enable_hosted_url <machine> <skill>` prints the URL.
 5. Give the sender that URL and the same secret as before. The machine still verifies every delivery itself.
 
-The sender gets `202` at once and never the result (`?wait=` does not apply), and a delivery the machine has not collected after 72 hours expires. Payloads and results are also uploaded for the dashboard unless `cloud.upload_payloads` and `cloud.upload_artifacts` are `false`; [docs/cloud.md](docs/cloud.md) has the rest. To stay without the cloud, keep the machine awake instead: [keeping a Mac awake](docs/operations.md#keeping-a-mac-awake).
+The sender gets `202` at once and never the result (`?wait=` does not apply), and a delivery the machine has not collected after 72 hours expires. Pairing also uploads each job's record for the dashboard, including the first 8 KiB of its result; `cloud.upload_payloads`, `cloud.upload_artifacts` and `cloud.upload_definitions` set to `false` keep webhook bodies, job files and skill texts on the machine. [What never leaves the machine](docs/cloud.md#what-never-leaves-the-machine). To stay without the cloud, keep the machine awake instead: [keeping a Mac awake](docs/operations.md#keeping-a-mac-awake).
 
 ## Skillhook Cloud
 
