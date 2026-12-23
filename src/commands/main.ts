@@ -48,7 +48,7 @@ Setup
   accounts [list|show|usage|check|add|login|logout|default|discover|exec|remove …]   Several Claude / Codex logins: state, plan, usage left, what needs attention
   clis [list|install|update|login|logout <cli>]   The CLIs of GitHub, Vercel, Supabase, Stripe, Sentry, …: installed, version, signed in as; install and sign in
   serve [--port N] [--host H] [--log-level L] [--pretty]   Run the webhook server in the foreground
-  service install|uninstall|status|restart|logs [--lines N] [--follow]   Run the server at login (launchd / systemd --user)
+  service install [--force]|uninstall|status|restart|logs [--lines N] [--follow]   Run the server at login (launchd / systemd --user)
   expose tailscale [--serve] [--port N] | status | off     Permanent HTTPS URL via Tailscale Funnel (or tailnet-only Serve)
   expose cloudflare | ngrok                                Recipes for other tunnels
   url [skill] [--public|--local]                           Print webhook URLs
@@ -88,7 +88,7 @@ Agents
   job outcome <o> [--headline H] [--summary S] [--link [kind:][title](URL)]... [--option A]... | note "<text>" | context
                                                            Inside a run: report progress, ask a person (waits for the answer), report the outcome
   config show | get <key> | set <key> <value> | unset <key> | reload | path   set/unset tell the running server; most keys apply live, host/port at the next start
-  cloud connect --code XXXX-XXXX [--control] | disconnect | status   Pair this machine with Skillhook Cloud (opt-in; https://skillhook.dev/?ref=cli, docs/cloud.md)
+  cloud connect --code XXXX-XXXX [--control] | disconnect | status   Pair this machine with Skillhook Cloud (opt-in; a person signs in at https://skillhook.dev/pair for the code)
   cloud report "<title>" [--body T|--body-file F|--body -] [--kind K] [--severity S] [--job ID] [--email E] [--no-diagnostics] [--dry-run]
                                                            Report a problem to the Skillhook team from a paired machine, with its diagnostics (scrubbed)
   cloud login [--url U] [--no-browser] | logout            Sign in with the browser: the organisation API key it makes is kept here (never the machine token)
@@ -98,6 +98,7 @@ Agents
   cloud login --key [shc_…|-]                              Keep a key from Settings → API keys instead (--key alone asks for it at a terminal)
   cloud overview | machines | jobs [--waiting] … | job <id>   What needs a person across the organisation; its machines and jobs
   cloud tools [tool] | <tool> [args] [--param value]…      Everything the dashboard shows and does, by name (answer_job, run_skill, get_stats, …)
+  cloud enable_hosted_url <machine> <skill>                A URL that takes the skill's webhooks while this machine sleeps (admin key)
   cloud secret <machine> <skill|NAME> [--force]            A skill's secret generated on a machine, opened only here
   cloud billing [--portal] | upgrade --plan pro|business [--yearly] [--open]   The organisation's plan and usage; a link to buy a plan (nothing is charged here)
   pricing                                                  Skillhook Cloud's plans: prices, limits and the link that buys each, no key needed
@@ -106,7 +107,7 @@ Agents
 
 Global options: --dir <path> (default $SKILLHOOK_HOME or ~/.skillhook), --json, --help, --version
 skillhook <command> --help (or skillhook help <command>) prints its usage and runs nothing; a mistake prints it too.
-Docs: https://github.com/MeterApp/skillhook
+Docs: https://github.com/MeterApp/skillhook   For agents: https://raw.githubusercontent.com/MeterApp/skillhook/main/llms.txt
 `;
 
 export interface Command {

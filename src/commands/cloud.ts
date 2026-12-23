@@ -83,7 +83,7 @@ async function cloudSubcommand(ctx: Ctx): Promise<number> {
       if (signIn && !request) throw new UsageError("--connect requires --no-browser", CLOUD_USAGE);
       if (request && (ctx.flags.code !== undefined || ctx.flags.token !== undefined || ctx.flags.key !== undefined || ctx.flags.setup !== undefined))
         throw new UsageError("Request pairing without --code, --token, --key or --setup", CLOUD_USAGE);
-      if (!request && !code && !token) throw new UsageError("Give --code (from the dashboard's pairing page) or --token", CLOUD_USAGE);
+      if (!request && !code && !token) throw new UsageError("Give --code (a person signs in at the cloud's /pair page for it, e.g. https://skillhook.dev/pair) or --token", CLOUD_USAGE);
       if (code && token) throw new UsageError("Give either --code or --token, not both", CLOUD_USAGE);
       if (bool(ctx.flags, "control") && bool(ctx.flags, "observe")) throw new UsageError("--control and --observe exclude each other", CLOUD_USAGE);
       if (ctx.flags.url !== undefined && !str(ctx.flags, "url")?.trim()) throw new UsageError("--url needs the cloud address", CLOUD_USAGE);

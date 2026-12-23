@@ -12,8 +12,9 @@ export const SKILLS_USAGE = `Usage:
   skillhook skills show <name>
   skillhook skills new <name> [--description TEXT] [--runner claude|codex|shell] [--model M] [--effort E]
                               [--auth ${AUTH_TYPES.join("|")}] [--secret-env NAME] [--cwd DIR]
-                              [--timeout SECONDS] [--env NAME]... [--no-secret] [--force]
-  skillhook skills add <example> [--as NAME]      copy a bundled example (see: skills examples)
+                              [--timeout SECONDS] [--env NAME]... [--no-secret] [--hide-secret] [--force]
+                              --hide-secret: generate the webhook secret but do not print it (it is in .env)
+  skillhook skills add <example> [--as NAME] [--hide-secret]      copy a bundled example (see: skills examples)
   skillhook skills examples
   skillhook skills validate [name]
   skillhook skills path <name>`;
@@ -73,7 +74,7 @@ async function listSkills(ctx: Ctx): Promise<number> {
   if (rows.length) lines.push(table(rows, ["skill", "runner", "model", "auth", "env", "source", `url (${source})`]));
   const missingEnv = [...new Set(loaded.skills.flatMap((skill, i) => (skill.enabled ? (summaries[i]!.env as { missing: string[] }).missing : [])))];
   if (missingEnv.length) lines.push(`env missing on this machine: ${missingEnv.join(", ")} (store each with: skillhook secret set NAME --stdin; see skillhook env check)`);
-  else lines.push(`No skills in ${ctx.paths.skillsDir}. Create one with: skillhook skills new <name>, or link a repository's skillhook.yaml with: skillhook link <dir>`);
+  if (!rows.length) lines.push(`No skills in ${ctx.paths.skillsDir}. Create one with: skillhook skills new <name>, or link a repository's skillhook.yaml with: skillhook link <dir>`);
   for (const error of loaded.errors) lines.push(`✗ ${error.name}: ${error.error.split("\n")[0]}`);
   ctx.print(lines.join("\n"), { skills: summaries.map((s) => ({ ...s, url: webhookUrl(baseUrl, String(s.name)) })), errors: loaded.errors, base_url: baseUrl, base_url_source: source });
   return loaded.errors.length ? 1 : 0;
@@ -139,10 +140,17 @@ async function addExample(ctx: Ctx, example: string): Promise<number> {
 async function printCreated(ctx: Ctx, ops: ReturnType<typeof createOps>, result: ReturnType<typeof createSkill>): Promise<number> {
   const { baseUrl } = await resolveBaseUrl(ops);
   const url = webhookUrl(baseUrl, result.skill.name);
+  const runner = result.skill.config.runner ?? ops.config.defaults.runner;
+  const mode = result.skill.config.claude?.permission_mode ?? ops.config.runners.claude.permission_mode;
   const lines = [`Created ${result.file}`, `  webhook URL: ${url}`, `  auth: ${result.authNote}`];
-  if (result.secret?.generated) lines.push("", `  ${result.secret.env}=${result.secret.generated}`, "  (shown once; stored in .env)");
+  const secret = result.secret;
+  const generated = secret?.generated;
+  const hidden = Boolean(generated) && bool(ctx.flags, "hide-secret");
+  if (generated && hidden) lines.push(`  secret: ${secret?.env} in ${ctx.paths.envFile} (not printed)`);
+  else if (generated) lines.push("", `  ${secret?.env}=${generated}`, "  (shown once; stored in .env)");
+  if (runner === "claude") lines.push("", `Permissions: claude runs this skill with permission_mode ${mode}${mode === "bypassPermissions" ? " (every tool, no prompts)" : ""}. To narrow it for payloads from outside, add to the skillhook: block:`, "  claude: { permission_mode: acceptEdits, allowed_tools: [Read, Write] }");
   lines.push("", `Edit the instructions, then test with: skillhook run ${result.skill.name} --payload '{"example":true}'`);
-  ctx.print(lines.join("\n"), { ok: true, name: result.skill.name, file: result.file, url, auth: result.skill.auth.type, secret_env: result.secret?.env ?? null, secret: result.secret?.generated ?? null, auth_note: result.authNote });
+  ctx.print(lines.join("\n"), { ok: true, name: result.skill.name, file: result.file, url, auth: result.skill.auth.type, secret_env: result.secret?.env ?? null, secret: hidden ? null : generated ?? null, ...(hidden ? { secret_hidden: true } : {}), ...(runner === "claude" ? { permission_mode: mode } : {}), auth_note: result.authNote });
   return 0;
 }
 

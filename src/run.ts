@@ -84,6 +84,8 @@ export interface PrepareRunInput {
   /** Secrets from the .env file only (see buildRunEnv). */
   fileSecrets?: Secrets;
   store: JobStore;
+  /** The skillhook home the run belongs to (default: the store's); a dry run keeps its job in a scratch store. */
+  home?: string;
   job: JobRecord;
   event: WebhookEvent;
   cwd?: string;
@@ -98,7 +100,7 @@ export function prepareRun(input: PrepareRunInput): PreparedRun {
   const settings = resolveRunSettings(skill, config, { runner: job.runner, model: job.model, effort: job.effort, cwd: input.cwd });
   if (!isDirectory(settings.cwd)) throw new Error(`Working directory does not exist: ${settings.cwd} (skill "${skill.name}" cwd)`);
   const paths = input.store.pathsFor(job.id);
-  const home = path.dirname(input.store.jobsDir);
+  const home = input.home ?? path.dirname(input.store.jobsDir);
   const bin = resolveSkillhookBin(input.processEnv);
   const agentApiMode = skill.config.agent_api ?? (settings.runner === "shell" ? "cli" : "mcp");
   const humanWaitSeconds = skill.config.human_wait_seconds ?? DEFAULT_HUMAN_WAIT_SECONDS;

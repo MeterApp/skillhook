@@ -4,7 +4,7 @@
 // per flavour for the server (`GET /health/checks`), coalesces concurrent calls and emits `health.changed`.
 import { statfsSync } from "node:fs";
 import { mapProbes, type CapacitySnapshot } from "./capacity.js";
-import { diskStatus } from "./disk.js";
+import { AGENT_DISK_MINIMUM, diskStatus } from "./disk.js";
 import { findRunningServer, localBaseUrl, probeServer } from "./client.js";
 import { CLOUD_TOKEN_ENV, cloudDisabledByEnv, isSecureCloudUrl, resolveCloudUrl } from "./cloud/config.js";
 import type { LinkStatusView } from "./cloud/link.js";
@@ -206,7 +206,7 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
     const free = Number(stat.bavail) * Number(stat.bsize);
     const total = Number(stat.blocks) * Number(stat.bsize);
     const status = diskStatus(free, total);
-    check("system", "disk", status, `${gib(free)} GiB free of ${gib(total)} GiB for ${paths.home}`, status !== "ok" ? "free regenerable caches or completed worktrees; agent jobs require 20 GiB headroom" : undefined, { free_bytes: free, total_bytes: total });
+    check("system", "disk", status, `${gib(free)} GiB free of ${gib(total)} GiB (${Math.round((1 - free / total) * 100)}% used) for ${paths.home}`, status !== "ok" ? `${free < AGENT_DISK_MINIMUM ? "below the 20 GiB agent jobs need, so they are refused" : "agent jobs still run (they need 20 GiB free); this warns from 85% used and fails from 90%"}: free regenerable caches or completed worktrees` : undefined, { free_bytes: free, total_bytes: total });
   } catch (error) {
     check("system", "disk", "skip", `could not read free space: ${errorMessage(error)}`);
   }
@@ -556,7 +556,7 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
     const cloud = config.cloud;
     const url = resolveCloudUrl(env, cloud);
     if (cloudDisabledByEnv(env)) check("skillhook", "cloud link", "skip", "SKILLHOOK_NO_CLOUD is set; the link never runs", undefined, { enabled: cloud.enabled, url });
-    else if (!cloud.enabled) check("skillhook", "cloud link", "skip", "not connected to Skillhook Cloud", "optional: skillhook cloud connect --code <code from the dashboard>   (https://skillhook.dev/?ref=cli)", { enabled: false, url });
+    else if (!cloud.enabled) check("skillhook", "cloud link", "skip", "not connected to Skillhook Cloud", "optional: skillhook cloud connect --code <code>   (a person signs in at https://skillhook.dev/pair for it)", { enabled: false, url });
     else if (!fileSecrets[CLOUD_TOKEN_ENV]) check("skillhook", "cloud link", "fail", `cloud.enabled but ${CLOUD_TOKEN_ENV} is not in .env`, "run: skillhook cloud connect --force   (or: skillhook cloud disconnect)", { enabled: true, url, token: false });
     else if (!isSecureCloudUrl(url, env)) check("skillhook", "cloud link", "fail", `${url} is not https`, "set cloud.url to an https URL", { enabled: true, url });
     else if (!serverRunning) check("skillhook", "cloud link", "warn", `configured for ${url} (machine ${cloud.machine_id ?? "unpaired"}, mode ${cloud.mode}); no running server keeps the link`, "run: skillhook serve   (or: skillhook service install)", { enabled: true, url, machine_id: cloud.machine_id ?? null, mode: cloud.mode });
@@ -576,9 +576,10 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
       const serverPid = options.live ? process.pid : serverRunning ? serverStatePid : undefined;
       const runMode = runModeOf(service, serverPid);
       const linger = service.platform === "systemd" && service.installed ? await (options.linger ?? lingerStatus)() : undefined;
-      const data = { platform: service.platform, installed: service.installed, running: service.running, pid: service.pid ?? null, run_mode: runMode, ...(linger ? { linger } : {}) };
+      const data = { platform: service.platform, installed: service.installed, running: service.running, pid: service.pid ?? null, ...(service.home ? { home: service.home, other_home: service.other_home } : {}), run_mode: runMode, ...(linger ? { linger } : {}) };
       const modeNote = runMode === "foreground" ? "; this server runs outside it (started by hand: it stops with its terminal)" : "";
-      if (service.running && linger === "no") check("skillhook", "service", "warn", `${service.platform} running (pid ${service.pid}), but lingering is off: it stops when you log out${modeNote}`, `run: loginctl enable-linger ${userInfo().username}`, data);
+      if (service.other_home) check("skillhook", "service", "skip", `none for this home; the ${service.platform} service on this machine serves ${service.home}${modeNote}`, `a user has one skillhook service: run this home with skillhook serve --dir ${paths.home}`, data);
+      else if (service.running && linger === "no") check("skillhook", "service", "warn", `${service.platform} running (pid ${service.pid}), but lingering is off: it stops when you log out${modeNote}`, `run: loginctl enable-linger ${userInfo().username}`, data);
       else check("skillhook", "service", service.running ? "ok" : service.installed ? "warn" : "skip", service.running ? `${service.platform} running (pid ${service.pid})${modeNote}` : service.installed ? `${service.platform} installed but not running` : runMode === "foreground" ? "not installed; this server was started by hand and stops with its terminal" : "not installed", service.running ? undefined : "run: skillhook service install", data);
     }
   }

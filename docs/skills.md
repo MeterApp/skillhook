@@ -181,7 +181,7 @@ The command receives the payload JSON on stdin and the `SKILLHOOK_*` variables i
 
 `allow_ips` is a list of IPv4/IPv6 addresses, `localhost`, or IPv4 CIDR ranges checked before any signature check (`403 ip_not_allowed`). Timestamped schemes reject deliveries older or newer than `tolerance_seconds` (default 300). Header formats, signing algorithms and how to configure each sender are in [security.md](security.md).
 
-For `bearer`, `basic` and generic `hmac`, skillhook generates the secret for you (`skillhook skills new` does it automatically; `skillhook secret generate <name>` prints it once) and you paste it into the sender. For provider presets you paste the provider's signing secret into skillhook with `skillhook secret set <ENV_NAME>`.
+For `bearer`, `basic` and generic `hmac`, skillhook generates the secret for you (`skillhook skills new` does it automatically and prints it once, or not at all with `--hide-secret`; `skillhook secret generate <name>` prints it once) and you paste it into the sender. For provider presets you paste the provider's signing secret into skillhook with `skillhook secret set <ENV_NAME>`.
 
 ## Filters (`when`)
 

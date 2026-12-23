@@ -400,11 +400,13 @@ export async function applyUpdate(paths: Paths, options: ApplyUpdateOptions = {}
   // A running service keeps executing the old code until it restarts; do that only when no job would be interrupted.
   const service = await serviceStatus(paths);
   if (!service.running) return result;
+  // Another home's service: this home cannot see whether a job of it runs, so it restarts itself (auto_update) or its owner does.
+  if (service.other_home) return { ...result, service_note: `The background service serves another home (${service.home}) and still runs ${VERSION}; it restarts itself onto ${status.latest} once no job is running when auto_update is on (otherwise: skillhook service restart --dir ${service.home})` };
   if (options.restartService === false) return { ...result, service_note: `The background service still runs ${VERSION}; it restarts itself onto ${status.latest} once no job is running when auto_update is on (otherwise: POST /control/restart, or skillhook service restart)` };
   const running = await findRunningServer(paths);
   const busy = running?.health.queue ? running.health.queue.running + running.health.queue.queued : 0;
   if (busy > 0) return { ...result, service_note: `The background service still runs ${VERSION} and has ${busy} job(s) in progress; it restarts itself once they finish when auto_update is on (or later: skillhook service restart)` };
-  const restart = await restartService();
+  const restart = await restartService(paths);
   return { ...result, service_restarted: restart.ok, service_note: restart.ok ? `Background service restarted; it now runs ${status.latest}.` : `Could not restart the background service (${restart.output}). Run: skillhook service restart` };
 }
 
