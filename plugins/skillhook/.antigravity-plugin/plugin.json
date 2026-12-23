@@ -1,7 +1,7 @@
 {
   "name": "skillhook",
   "displayName": "Skillhook",
-  "version": "0.31.1",
+  "version": "0.31.2",
   "description": "Run Agent Skills from webhooks on your own machine, and operate every Skillhook Cloud machine: jobs, failures, answers, replays and hosted URLs.",
   "logo": "assets/logo.png",
   "suggestedPrompts": [

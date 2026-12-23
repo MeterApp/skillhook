@@ -4,6 +4,8 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.31.2 (2026-12-23)
+
 - `skillhook service install`, `restart` and `uninstall` (and the MCP `service` tool) no longer replace or stop a service that serves another home directory: they refuse and name that home. `service install --force` replaces it. `service status`, `doctor` and `health` say which home the installed service serves, and `update --install` leaves another home's service to restart itself.
 - `skillhook skills list` no longer says "No skills in …" under a list of skills, and shows that hint when there are none.
 - `skillhook run --dry-run` shows the real skillhook home in the command and environment, and removes its temporary directory.
