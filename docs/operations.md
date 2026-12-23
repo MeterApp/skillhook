@@ -416,6 +416,9 @@ launches by default. Changes take effect on new attempts. Already-running shells
 retain their starting limit. A zero limit exports `SKILLHOOK_CODEX_DISABLED=1`
 and `SKILLHOOK_CODEX_DAILY_BUDGET=0` to help scripts skip optional checks.
 
+The wrapper that enforces this ships in the skillhook package. While an update
+replaces the package, new jobs wait for it for up to ten minutes before failing.
+
 Use `codex exec` through the inherited PATH for nested work. Skillhook reads
 turn usage via JSON events, passes through JSON output for `--json`, and returns
 the final assistant message on stdout for plain calls. Other subcommands can
