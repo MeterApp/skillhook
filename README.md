@@ -59,7 +59,7 @@ Checked on 2026-12-23 against each project's own documentation.
 
 ## Quickstart
 
-Requirements: Node 22 or newer; Claude Code logged in (`claude login`) and/or Codex logged in (`codex login`), or `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`; Tailscale installed and signed in for the default public URL.
+Requirements: Node 22 or newer; Claude Code logged in (`claude login`) and/or Codex logged in (`codex login`), or `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`; Tailscale installed and signed in for the default public URL; 20 GiB of free disk (an agent run is refused below that; a `shell` skill needs 256 MiB). On a machine without a browser, run `claude setup-token` elsewhere and store the token with `skillhook secret set CLAUDE_CODE_OAUTH_TOKEN --stdin`.
 
 ```bash
 npm install -g @meterapp/skillhook

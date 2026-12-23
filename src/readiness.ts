@@ -96,7 +96,7 @@ export async function checkReadiness(runner: RunnerName, config: Config, baseEnv
           ? `run \`${hintDir}claude login\` in a terminal as this user (runners.claude.auth is login: API keys are not used)`
           : claudeConfigDir
             ? `run \`${hintDir}claude login\` in a terminal as this user`
-            : "run `claude login` in a terminal as this user, or put ANTHROPIC_API_KEY in .env";
+            : "run `claude login` in a terminal as this user, or put ANTHROPIC_API_KEY in .env; without a browser: `claude setup-token` elsewhere, then skillhook secret set CLAUDE_CODE_OAUTH_TOKEN --stdin";
     // A key takes the place of the login in a run, so only a login that would be used is tried.
     if (byLogin && !keyVar && claudeMethod(probe.auth.method) === "subscription" && (await claudeLoginWorks(config.runners.claude.command, env, config.health.probe_timeout_seconds * 1000)) === false) {
       return { runner, found: true, path: probe.path, version: probe.version, authenticated: false, method: "subscription", expired: true, detail: CLAUDE_TOKEN_REFUSED, hint, ready: false, ...where, checked_at };

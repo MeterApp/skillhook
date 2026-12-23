@@ -76,7 +76,8 @@ export async function runCommand(ctx: Ctx): Promise<number> {
         `env: ${envNames.join(", ")}`,
         "",
         "command:",
-        formatCommand(prepared.invocation),
+        // Claude's guardrails are an argument and are printed in full below (--json has the command as it is).
+        formatCommand({ ...prepared.invocation, args: prepared.invocation.args.map((arg) => (prepared.built.guardrails && arg === prepared.built.guardrails ? "<system prompt addition, below>" : arg)) }),
         "",
         prepared.runner.name === "codex" ? "stdin (guardrails + prompt):" : "system prompt addition (--append-system-prompt):",
         prepared.runner.name === "codex" ? "" : prepared.built.guardrails,

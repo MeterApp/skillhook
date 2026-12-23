@@ -176,6 +176,13 @@ function uid(): number {
   return typeof process.getuid === "function" ? process.getuid() : 0;
 }
 
+const NO_SYSTEMD = "This Linux has no systemd user session (a container, or a login without one), so there is no service to install. Keep `skillhook serve` running under your own supervisor, or use the container image: https://github.com/MeterApp/skillhook/blob/main/docs/docker.md";
+
+/** Whether `systemctl --user` can be used here: installed, and with a user manager to talk to. */
+export async function hasSystemdUser(probe: typeof run = run): Promise<boolean> {
+  return (await probe("systemctl", ["--user", "show-environment"])).code === 0;
+}
+
 export async function installService(paths: Paths, options: { force?: boolean } = {}, label = SERVICE_LABEL): Promise<{ ok: boolean; file: string; output: string }> {
   const refusal = options.force ? undefined : otherHomeRefusal(paths, "install", serviceFile(label));
   if (refusal) return { ok: false, file: serviceFile(label), output: refusal };
@@ -202,6 +209,7 @@ export async function installService(paths: Paths, options: { force?: boolean } 
     return { ok: true, file, output: `${bootstrap.stdout}${kick.stdout}${kick.stderr}`.trim() };
   }
   if (process.platform === "linux") {
+    if (!(await hasSystemdUser())) return { ok: false, file: "", output: NO_SYSTEMD };
     const file = systemdUnitPath(label);
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, renderSystemdUnit(spec), { mode: 0o644 });
@@ -261,6 +269,7 @@ export async function serviceStatus(paths: Paths, label = SERVICE_LABEL): Promis
   if (process.platform === "linux") {
     const file = systemdUnitPath(label);
     const installed = existsSync(file);
+    if (!installed && !(await hasSystemdUser())) return { platform: "unsupported", installed: false, running: false, file: "", logFile, detail: NO_SYSTEMD };
     const result = await run("systemctl", ["--user", "is-active", label]);
     const pidResult = await run("systemctl", ["--user", "show", "-p", "MainPID", "--value", label]);
     return { platform: "systemd", installed, running: result.stdout.trim() === "active", pid: Number(pidResult.stdout.trim()) || undefined, ...installedHome(file, paths), file, logFile, detail: result.stdout.trim() };

@@ -10,6 +10,9 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 - `skillhook skills new` and `skills add` say which permission mode Claude will use and how to narrow it. `--hide-secret` keeps the generated secret out of the output.
 - The disk check says how full the volume is, what its warning means and whether agent jobs still run.
 - The README, `llms.txt`, `init`, `doctor` and `--help` give the exact steps for receiving webhooks while the machine sleeps, starting at https://skillhook.dev/pair, and a plain `curl` call for a local webhook.
+- The bundled `github-issue-triage` example no longer runs with full permissions: Claude may read, edit and use `git` and `gh`, and you add your test command. Copies made earlier are unchanged.
+- On Linux without a systemd user session, `service install` says so and what to do instead of failing with an empty message, and `doctor` stops recommending it.
+- `doctor` no longer warns about Tailscale when hosted URLs receive the machine's webhooks, and names `claude setup-token` for machines without a browser. `run --dry-run` prints the system prompt once. The README states the 20 GiB of free disk agent runs need.
 - The README and the npm description open with what skillhook does in the words people search for, and the README compares it with Claude Code channels, cloud scheduled tasks and adnanh/webhook.
 
 ## 0.31.1 (2026-12-22)

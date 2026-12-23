@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { formatDoctor, runDoctor } from "./doctor.js";
 import { Events } from "./events.js";
-import { claudeFallbackCheck, claudeLoginFallback, diffHealth, formatHealth, formatUptime, HealthCache, runHealth, type HealthReport } from "./health.js";
+import { excuseTunnel, claudeFallbackCheck, claudeLoginFallback, diffHealth, formatHealth, formatUptime, HealthCache, runHealth, type HealthReport } from "./health.js";
 import { JobStore, type JobRecord } from "./jobs.js";
 import { CLAUDE_TOKEN_REFUSED } from "./readiness.js";
 import { silentLogger } from "./logger.js";
@@ -342,5 +342,18 @@ describe("HealthCache", () => {
     expect(seen).toHaveLength(3);
     expect(seen[2]?.changed).toEqual([{ name: "claude", from: "ok", to: "fail" }]);
     expect(diffHealth(a.report, e.report)).toEqual([{ name: "claude", from: "ok", to: "fail" }]);
+  });
+});
+
+describe("excuseTunnel", () => {
+  it("drops the Tailscale warning only when a hosted URL receives webhooks", () => {
+    const row = () => ({ name: "tailscale", status: "warn" as const, detail: "tailscale CLI not found", hint: "install it", group: "exposure" as const });
+    const without = [row()];
+    excuseTunnel(without, 0);
+    expect(without[0]).toEqual(row());
+    const hosted = [row()];
+    excuseTunnel(hosted, 2);
+    expect(hosted[0]).toMatchObject({ status: "skip", detail: expect.stringContaining("2 hosted URLs") });
+    expect(hosted[0]).not.toHaveProperty("hint");
   });
 });
