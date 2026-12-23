@@ -57,6 +57,83 @@ describe("capacity-aware dispatch", () => {
       await queue.shutdown();
     }
   });
+
+  it("starts one shell job at a time past a reduced limit, never another agent and never past the ceiling", async () => {
+    const paths = tempHome("skillhook-shell-lane-");
+    writeConfigFile(paths, { concurrency: 3 });
+    const config = loadConfig(paths);
+    const store = new JobStore(paths.jobsDir, { maxJobs: 100, dedupeWindowSeconds: 60 });
+    const started: string[] = [];
+    const release = new Map<string, () => void>();
+    const queue = new JobQueue({
+      store, config, registry: new SkillRegistry(paths.skillsDir), secrets: () => ({}), logger: silentLogger,
+      diskCheck: async (_jobs, _cwd, runner) => new Promise<void>((resolve) => { const id = `${runner}-${started.length}`; started.push(id); release.set(id, resolve); }),
+    });
+    const add = (name: string, runner: "shell" | "claude") => {
+      const skillMd = runner === "shell" ? SHELL_SKILL.replace("adhoc-shell", name) : `---\nname: ${name}\ndescription: Agent.\nskillhook:\n  runner: claude\n---\nBody\n`;
+      const { job } = createAdhocJob({ config, store }, { skillMd, payload: {} });
+      queue.enqueue(job);
+      return job;
+    };
+    try {
+      queue.updateCapacity(capacityTarget(config, { load_per_cpu: 10 }));
+      add("agent-one", "claude");
+      await vi.waitFor(() => expect(started).toEqual(["claude-0"]));
+      add("agent-two", "claude");
+      const relay = add("relay-one", "shell");
+      const guard = add("relay-two", "shell");
+      await vi.waitFor(() => expect(started).toEqual(["claude-0", "shell-1"]));
+      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+      expect(queue.stats()).toMatchObject({ running: 2, queued: 2, capacity: { limit: 1 } });
+      release.get("shell-1")!();
+      expect((await queue.waitFor(relay.id, 5000))?.status).toBe("succeeded");
+      await vi.waitFor(() => expect(started).toEqual(["claude-0", "shell-1", "shell-2"]));
+      release.get("shell-2")!();
+      expect((await queue.waitFor(guard.id, 5000))?.status).toBe("succeeded");
+      expect(queue.stats()).toMatchObject({ running: 1, queued: 1 });
+    } finally {
+      const stopped = queue.shutdown();
+      for (const finish of release.values()) finish();
+      await stopped;
+    }
+  });
+
+  it("holds a shell job admitted past the limit when its fallback is an agent, until that agent fits", async () => {
+    const paths = tempHome("skillhook-shell-fallback-");
+    writeConfigFile(paths, { concurrency: 4, runners: { claude: { command: FAKE_CLAUDE } } });
+    const config = loadConfig(paths);
+    const store = new JobStore(paths.jobsDir, { maxJobs: 100, dedupeWindowSeconds: 60 });
+    const started: string[] = [];
+    const release: (() => void)[] = [];
+    const queue = new JobQueue({
+      store, config, registry: new SkillRegistry(paths.skillsDir), secrets: () => ({}), logger: silentLogger,
+      readiness: new ReadinessCache({ config: () => config, env: () => ({}), check: async (runner) => ({ runner, found: true, authenticated: true, ready: true, detail: "ready", checked_at: "2026-12-22T00:00:00Z" }) }),
+      diskCheck: async (_jobs, _cwd, runner) => { started.push(runner); if (runner !== "shell") await new Promise<void>((resolve) => { release.push(resolve); }); },
+    });
+    const add = (skillMd: string) => {
+      const { job } = createAdhocJob({ config, store }, { skillMd, payload: {} });
+      queue.enqueue(job);
+      return job;
+    };
+    const failing = (name: string) => `---\nname: ${name}\ndescription: Relay.\nskillhook:\n  runner: shell\n  shell:\n    command: ["sh", "-c", "exit 1"]\n  fallback:\n    runners: [claude]\n    on: [crash]\n---\nBody\n`;
+    try {
+      queue.updateCapacity(capacityTarget(config, { load_per_cpu: 10 }));
+      add("---\nname: agent-one\ndescription: Agent.\nskillhook:\n  runner: claude\n---\nBody\n");
+      await vi.waitFor(() => expect(started).toEqual(["claude"]));
+      const relay = add(failing("relay-one"));
+      add(failing("relay-two"));
+      await vi.waitFor(() => expect(store.get(relay.id)?.runner).toBe("claude"), { timeout: 10_000 });
+      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+      expect(started).toEqual(["claude", "shell"]);
+      expect(queue.stats()).toMatchObject({ running: 2, queued: 1 });
+      release[0]!();
+      await vi.waitFor(() => expect(started.slice(0, 3)).toEqual(["claude", "shell", "claude"]), { timeout: 5000 });
+    } finally {
+      const stopped = queue.shutdown();
+      for (const finish of release) finish();
+      await stopped;
+    }
+  });
 });
 
 describe("JobQueue with ad-hoc jobs", () => {
