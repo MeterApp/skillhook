@@ -1,4 +1,5 @@
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createServer } from "node:http";
@@ -114,6 +115,16 @@ describe("cli", () => {
     expect(typeof created.secret).toBe("string");
     expect(readFileSync(String(created.file), "utf8")).toContain("model: haiku");
 
+    const hidden = io();
+    expect(await main(["skills", "new", "quiet-skill", ...dir, "--hide-secret"], hidden.cli)).toBe(0);
+    expect(hidden.out()).toContain("SKILLHOOK_SECRET_QUIET_SKILL in ");
+    expect(hidden.out()).not.toContain("SKILLHOOK_SECRET_QUIET_SKILL=");
+    expect(hidden.out()).toContain("permission_mode bypassPermissions");
+    const listed = io();
+    expect(await main(["skills", "list", ...dir], listed.cli)).toBe(0);
+    expect(listed.out()).toContain("quiet-skill");
+    expect(listed.out()).not.toContain("No skills in");
+
     const dup = io();
     expect(await main(["skills", "new", "demo-skill", ...dir, "--json"], dup.cli)).toBe(1);
 
@@ -160,6 +171,7 @@ describe("cli", () => {
     expect(await main(["config", "get", "runners.claude.command", ...dir, "--json"], get.cli)).toBe(0);
     expect(get.json().value).toEqual(FAKE_CLAUDE);
 
+    const scratchBefore = readdirSync(tmpdir()).filter((name) => name.startsWith("skillhook-dry-"));
     const dry = io();
     expect(await main(["run", "hello", ...dir, "--payload", '{"name":"dry"}', "--dry-run", "--json"], dry.cli)).toBe(0);
     const plan = dry.json();
@@ -167,6 +179,9 @@ describe("cli", () => {
     expect(plan.command as string[]).toContain("-p");
     expect(String(plan.prompt)).toContain('"name": "dry"');
     expect((plan.env_names as string[]).includes("SKILLHOOK_JOB_ID")).toBe(true);
+    // The run's own MCP server points at this home, not at the scratch job's parent, and the scratch job is gone.
+    expect((plan.command as string[]).join(" ")).toContain(dir[1]);
+    expect(readdirSync(tmpdir()).filter((name) => name.startsWith("skillhook-dry-") && !scratchBefore.includes(name))).toEqual([]);
 
     const run = io();
     expect(await main(["run", "hello", ...dir, "--payload", '{"name":"real"}', "--model", "sonnet", "--json"], run.cli)).toBe(0);

@@ -1,5 +1,7 @@
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { parseLinger, renderLaunchdPlist, renderSystemdUnit, runModeOf, serviceSpec } from "./service.js";
+import { otherHomeRefusal, parseLinger, renderLaunchdPlist, renderSystemdUnit, runModeOf, serviceHomeOf, serviceSpec } from "./service.js";
 import { tempHome } from "./test-support/helpers.js";
 
 describe("service files", () => {
@@ -52,5 +54,29 @@ describe("runModeOf", () => {
     expect(runModeOf({ running: true, pid: 42 }, 43)).toBe("foreground");
     expect(runModeOf({ running: false }, 43)).toBe("foreground");
     expect(runModeOf({ running: true, pid: 42 }, undefined)).toBe("unknown");
+  });
+});
+
+describe("a service of another home", () => {
+  it("reads the home back from both service files, escapes included", () => {
+    const paths = { ...tempHome(), home: "/Users/a/R&D <hooks>" };
+    expect(serviceHomeOf(renderLaunchdPlist(serviceSpec(paths)))).toBe(paths.home);
+    expect(serviceHomeOf(renderSystemdUnit(serviceSpec(paths)))).toBe(paths.home);
+    expect(serviceHomeOf("<plist></plist>")).toBeUndefined();
+  });
+
+  it("refuses to replace, stop or restart it, and allows its own home (also through a symlink) and no service", () => {
+    const mine = tempHome();
+    const other = tempHome();
+    const file = path.join(mine.home, "installed.plist");
+    expect(otherHomeRefusal(mine, "install", file)).toBeUndefined();
+    writeFileSync(file, renderLaunchdPlist(serviceSpec(other)));
+    for (const action of ["install", "uninstall", "restart"] as const) expect(otherHomeRefusal(mine, action, file)).toContain(other.home);
+    expect(otherHomeRefusal(mine, "install", file)).toContain("--force");
+    expect(otherHomeRefusal(other, "restart", file)).toBeUndefined();
+    mkdirSync(path.join(mine.home, "links"));
+    const link = path.join(mine.home, "links", "home");
+    symlinkSync(other.home, link);
+    expect(otherHomeRefusal({ ...other, home: link }, "install", file)).toBeUndefined();
   });
 });

@@ -118,17 +118,67 @@ export interface ServiceStatus {
   platform: "launchd" | "systemd" | "unsupported";
   installed: boolean;
   running: boolean;
+  /** The home directory the installed service serves (a user has one skillhook service, whatever `--dir` says). */
+  home?: string;
+  /** The installed service serves another home than the one asked about: nothing here may replace, stop or restart it. */
+  other_home?: boolean;
   pid?: number;
   file: string;
   detail?: string;
   logFile: string;
 }
 
+/** The home an installed service file serves: the SKILLHOOK_HOME both renderers write. Undefined when it names none. */
+export function serviceHomeOf(text: string): string | undefined {
+  const lines = text.split("\n").map((line) => line.trim());
+  const key = lines.indexOf("<key>SKILLHOOK_HOME</key>");
+  const value = key >= 0 ? lines[key + 1] : undefined;
+  if (value?.startsWith("<string>") && value.endsWith("</string>")) return value.slice("<string>".length, -"</string>".length).replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&") || undefined;
+  const prefix = "Environment=SKILLHOOK_HOME=";
+  return lines.find((line) => line.startsWith(prefix))?.slice(prefix.length) || undefined;
+}
+
+function realPath(dir: string): string {
+  try {
+    return realpathSync(dir);
+  } catch {
+    return path.resolve(dir);
+  }
+}
+
+function installedHome(file: string, paths: Paths): Pick<ServiceStatus, "home" | "other_home"> {
+  let home: string | undefined;
+  try {
+    home = serviceHomeOf(readFileSync(file, "utf8"));
+  } catch {
+    return {}; // not installed, or not readable: nothing to say about whose it is
+  }
+  return home ? { home, other_home: realPath(home) !== realPath(paths.home) } : {};
+}
+
+/**
+ * Why `action` must not touch the installed service, or undefined when it may: the service (one per user) serves
+ * another home, so replacing, stopping or restarting it from here would take that home's webhooks down.
+ */
+export function otherHomeRefusal(paths: Paths, action: "install" | "uninstall" | "restart", file: string): string | undefined {
+  const { home, other_home } = installedHome(file, paths);
+  if (!other_home) return undefined;
+  const what = action === "install" ? "Installing here would replace it, and its webhooks would stop." : `This would ${action} that one.`;
+  const instead = action === "install" ? `Run this home in the foreground instead: skillhook serve --dir ${paths.home}` : `To ${action} it on purpose: skillhook service ${action} --dir ${home}`;
+  return `The skillhook service on this machine serves another home: ${home} (${file}). ${what} ${instead}${action === "install" ? "   (or replace it: --force)" : ""}`;
+}
+
+function serviceFile(label: string): string {
+  return process.platform === "darwin" ? launchdPlistPath(label) : process.platform === "linux" ? systemdUnitPath(label) : "";
+}
+
 function uid(): number {
   return typeof process.getuid === "function" ? process.getuid() : 0;
 }
 
-export async function installService(paths: Paths, label = SERVICE_LABEL): Promise<{ ok: boolean; file: string; output: string }> {
+export async function installService(paths: Paths, options: { force?: boolean } = {}, label = SERVICE_LABEL): Promise<{ ok: boolean; file: string; output: string }> {
+  const refusal = options.force ? undefined : otherHomeRefusal(paths, "install", serviceFile(label));
+  if (refusal) return { ok: false, file: serviceFile(label), output: refusal };
   const spec = serviceSpec(paths, label);
   const cli = cliEntrypoint();
   if (!cli.exists) return { ok: false, file: cli.path, output: `Compiled CLI not found at ${cli.path}. Run \`npm run build\` (or install skillhook from npm) before installing the service.` };
@@ -165,7 +215,9 @@ export async function installService(paths: Paths, label = SERVICE_LABEL): Promi
   return { ok: false, file: "", output: `Unsupported platform ${process.platform}; run \`skillhook serve\` under your own supervisor.` };
 }
 
-export async function uninstallService(label = SERVICE_LABEL): Promise<{ ok: boolean; output: string }> {
+export async function uninstallService(paths: Paths, label = SERVICE_LABEL): Promise<{ ok: boolean; output: string }> {
+  const refusal = otherHomeRefusal(paths, "uninstall", serviceFile(label));
+  if (refusal) return { ok: false, output: refusal };
   if (process.platform === "darwin") {
     const file = launchdPlistPath(label);
     const result = await run("launchctl", ["bootout", `gui/${uid()}/${label}`]);
@@ -182,7 +234,9 @@ export async function uninstallService(label = SERVICE_LABEL): Promise<{ ok: boo
   return { ok: false, output: `Unsupported platform ${process.platform}` };
 }
 
-export async function restartService(label = SERVICE_LABEL): Promise<{ ok: boolean; output: string }> {
+export async function restartService(paths: Paths, label = SERVICE_LABEL): Promise<{ ok: boolean; output: string }> {
+  const refusal = otherHomeRefusal(paths, "restart", serviceFile(label));
+  if (refusal) return { ok: false, output: refusal };
   if (process.platform === "darwin") {
     const result = await run("launchctl", ["kickstart", "-k", `gui/${uid()}/${label}`]);
     return { ok: result.code === 0, output: `${result.stdout}${result.stderr}`.trim() };
@@ -202,14 +256,14 @@ export async function serviceStatus(paths: Paths, label = SERVICE_LABEL): Promis
     const result = await run("launchctl", ["print", `gui/${uid()}/${label}`]);
     const running = result.code === 0 && /state = running/.test(result.stdout);
     const pid = Number(/pid = (\d+)/.exec(result.stdout)?.[1]) || undefined;
-    return { platform: "launchd", installed, running, pid, file, logFile, detail: result.code === 0 ? undefined : "not loaded" };
+    return { platform: "launchd", installed, running, pid, ...installedHome(file, paths), file, logFile, detail: result.code === 0 ? undefined : "not loaded" };
   }
   if (process.platform === "linux") {
     const file = systemdUnitPath(label);
     const installed = existsSync(file);
     const result = await run("systemctl", ["--user", "is-active", label]);
     const pidResult = await run("systemctl", ["--user", "show", "-p", "MainPID", "--value", label]);
-    return { platform: "systemd", installed, running: result.stdout.trim() === "active", pid: Number(pidResult.stdout.trim()) || undefined, file, logFile, detail: result.stdout.trim() };
+    return { platform: "systemd", installed, running: result.stdout.trim() === "active", pid: Number(pidResult.stdout.trim()) || undefined, ...installedHome(file, paths), file, logFile, detail: result.stdout.trim() };
   }
   return { platform: "unsupported", installed: false, running: false, file: "", logFile };
 }

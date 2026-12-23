@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { RunnerNameSchema, type RunnerName } from "../config.js";
@@ -50,39 +50,44 @@ export async function runCommand(ctx: Ctx): Promise<number> {
   const overrides = { runner: runner as RunnerName | undefined, model: str(ctx.flags, "model"), effort: str(ctx.flags, "effort"), cwd: str(ctx.flags, "cwd"), account };
 
   if (bool(ctx.flags, "dry-run")) {
-    const scratch = new JobStore(mkdtempSync(path.join(tmpdir(), "skillhook-dry-")), { maxJobs: 10, dedupeWindowSeconds: 1 });
-    let skill: Skill;
-    let job: JobRecord;
-    if (skillMd !== undefined) {
-      const created = createAdhocJob({ config: ops.config, store: scratch }, { skillMd, payload, headers, overrides });
-      skill = created.skill;
-      job = created.job;
-    } else {
-      skill = installed as Skill;
-      job = createManualJob(ops, { skill, payload, headers, trigger: "cli", overrides }, scratch);
+    const scratchDir = mkdtempSync(path.join(tmpdir(), "skillhook-dry-"));
+    try {
+      const scratch = new JobStore(scratchDir, { maxJobs: 10, dedupeWindowSeconds: 1 });
+      let skill: Skill;
+      let job: JobRecord;
+      if (skillMd !== undefined) {
+        const created = createAdhocJob({ config: ops.config, store: scratch }, { skillMd, payload, headers, overrides });
+        skill = created.skill;
+        job = created.job;
+      } else {
+        skill = installed as Skill;
+        job = createManualJob(ops, { skill, payload, headers, trigger: "cli", overrides }, scratch);
+      }
+      // The account the queue would try first (it may pick another of the pool when that one is not usable then).
+      const firstAccount = poolFor(skill, ops.config, job.runner, account)[0];
+      if (firstAccount) job = { ...job, account: firstAccount };
+      const event = skillMd !== undefined ? scratch.readEvent(job.id) : buildManualEvent({ skill, payload, headers, trigger: "cli" }, job.id);
+      const prepared = prepareRun({ skill, config: ops.config, secrets: ops.secrets(), fileSecrets: ops.fileSecrets(), store: scratch, home: ctx.paths.home, job, event, cwd: overrides.cwd, writePrompt: false });
+      const envNames = Object.keys(prepared.invocation.env).sort();
+      const human = [
+        `# dry run: ${skill.name} via ${prepared.runner.name}${prepared.ctx.model ? ` (${prepared.ctx.model})` : ""}${job.account ? ` as account ${job.account}` : ""}${skillMd !== undefined ? " (ad-hoc SKILL.md)" : ""}`,
+        `cwd: ${prepared.invocation.cwd}`,
+        `timeout: ${prepared.ctx.timeoutSeconds}s`,
+        `env: ${envNames.join(", ")}`,
+        "",
+        "command:",
+        formatCommand(prepared.invocation),
+        "",
+        prepared.runner.name === "codex" ? "stdin (guardrails + prompt):" : "system prompt addition (--append-system-prompt):",
+        prepared.runner.name === "codex" ? "" : prepared.built.guardrails,
+        prepared.runner.name === "codex" ? "" : "\nstdin (prompt):",
+        prepared.invocation.stdin ?? "",
+      ].join("\n");
+      ctx.print(human, { dry_run: true, skill: skill.name, adhoc: skillMd !== undefined, runner: prepared.runner.name, model: prepared.ctx.model ?? null, effort: prepared.ctx.effort ?? null, cwd: prepared.invocation.cwd, timeout_seconds: prepared.ctx.timeoutSeconds, command: [prepared.invocation.command, ...prepared.invocation.args], account: job.account ?? null, env_names: envNames, guardrails: prepared.built.guardrails, prompt: prepared.built.prompt, stdin: prepared.invocation.stdin });
+      return 0;
+    } finally {
+      rmSync(scratchDir, { recursive: true, force: true });
     }
-    // The account the queue would try first (it may pick another of the pool when that one is not usable then).
-    const firstAccount = poolFor(skill, ops.config, job.runner, account)[0];
-    if (firstAccount) job = { ...job, account: firstAccount };
-    const event = skillMd !== undefined ? scratch.readEvent(job.id) : buildManualEvent({ skill, payload, headers, trigger: "cli" }, job.id);
-    const prepared = prepareRun({ skill, config: ops.config, secrets: ops.secrets(), fileSecrets: ops.fileSecrets(), store: scratch, job, event, cwd: overrides.cwd, writePrompt: false });
-    const envNames = Object.keys(prepared.invocation.env).sort();
-    const human = [
-      `# dry run: ${skill.name} via ${prepared.runner.name}${prepared.ctx.model ? ` (${prepared.ctx.model})` : ""}${job.account ? ` as account ${job.account}` : ""}${skillMd !== undefined ? " (ad-hoc SKILL.md)" : ""}`,
-      `cwd: ${prepared.invocation.cwd}`,
-      `timeout: ${prepared.ctx.timeoutSeconds}s`,
-      `env: ${envNames.join(", ")}`,
-      "",
-      "command:",
-      formatCommand(prepared.invocation),
-      "",
-      prepared.runner.name === "codex" ? "stdin (guardrails + prompt):" : "system prompt addition (--append-system-prompt):",
-      prepared.runner.name === "codex" ? "" : prepared.built.guardrails,
-      prepared.runner.name === "codex" ? "" : "\nstdin (prompt):",
-      prepared.invocation.stdin ?? "",
-    ].join("\n");
-    ctx.print(human, { dry_run: true, skill: skill.name, adhoc: skillMd !== undefined, runner: prepared.runner.name, model: prepared.ctx.model ?? null, effort: prepared.ctx.effort ?? null, cwd: prepared.invocation.cwd, timeout_seconds: prepared.ctx.timeoutSeconds, command: [prepared.invocation.command, ...prepared.invocation.args], account: job.account ?? null, env_names: envNames, guardrails: prepared.built.guardrails, prompt: prepared.built.prompt, stdin: prepared.invocation.stdin });
-    return 0;
   }
 
   const waitMs = num(ctx.flags, "wait") ? (num(ctx.flags, "wait") as number) * 1000 : undefined;

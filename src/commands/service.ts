@@ -3,7 +3,8 @@ import { sleep } from "../util.js";
 import { bool, num, UsageError, type Ctx } from "./shared.js";
 
 export const SERVICE_USAGE = `Usage:
-  skillhook service install     run \`skillhook serve\` at login and keep it alive (launchd on macOS, systemd --user on Linux)
+  skillhook service install [--force]   run \`skillhook serve\` at login and keep it alive (launchd on macOS, systemd --user on Linux);
+                                        --force replaces a service that serves another home (one service per user)
   skillhook service uninstall
   skillhook service status
   skillhook service restart
@@ -13,7 +14,7 @@ export async function serviceCommand(ctx: Ctx): Promise<number> {
   const [sub = "status"] = ctx.args;
   switch (sub) {
     case "install": {
-      const result = await installService(ctx.paths);
+      const result = await installService(ctx.paths, { force: bool(ctx.flags, "force") });
       if (!result.ok) {
         ctx.print(`Could not install the service:\n${result.output}`, { ok: false, file: result.file, output: result.output });
         return 1;
@@ -26,18 +27,18 @@ export async function serviceCommand(ctx: Ctx): Promise<number> {
     }
     case "uninstall":
     case "remove": {
-      const result = await uninstallService();
+      const result = await uninstallService(ctx.paths);
       ctx.print(result.ok ? "Service removed" : `Could not remove service: ${result.output}`, { ok: result.ok, output: result.output });
       return result.ok ? 0 : 1;
     }
     case "restart": {
-      const result = await restartService();
+      const result = await restartService(ctx.paths);
       ctx.print(result.ok ? "Service restarted" : `Could not restart service: ${result.output}`, { ok: result.ok, output: result.output });
       return result.ok ? 0 : 1;
     }
     case "status": {
       const status = await serviceStatus(ctx.paths);
-      const text = status.platform === "unsupported" ? "No launchd/systemd on this platform" : `${status.platform}: ${status.installed ? "installed" : "not installed"}${status.running ? `, running (pid ${status.pid})` : status.installed ? ", not running" : ""}\n  file: ${status.file}\n  logs: ${status.logFile}`;
+      const text = status.platform === "unsupported" ? "No launchd/systemd on this platform" : `${status.platform}: ${status.installed ? "installed" : "not installed"}${status.running ? `, running (pid ${status.pid})` : status.installed ? ", not running" : ""}${status.home ? `\n  home: ${status.home}${status.other_home ? `   (not this one: ${ctx.paths.home} has no service)` : ""}` : ""}\n  file: ${status.file}\n  logs: ${status.logFile}`;
       ctx.print(text, status);
       return status.installed ? 0 : 1;
     }

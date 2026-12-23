@@ -1,8 +1,8 @@
-# skillhook
+# skillhook: run Claude Code or Codex from a webhook, on your own machine
 
-**Website: [skillhook.dev](https://skillhook.dev/?ref=readme)**
+**Website: [skillhook.dev](https://skillhook.dev/?ref=readme)** · npm: [`@meterapp/skillhook`](https://www.npmjs.com/package/@meterapp/skillhook) · for agents: [llms.txt](llms.txt)
 
-**Make your skills reactive. Webhook in, agent out.** skillhook turns a Mac (or a Linux box) into a permanent, secure webhook endpoint that runs [Agent Skills](https://agentskills.io) (`SKILL.md` files) with Claude Code (`claude -p`) or Codex (`codex exec`) *the moment something happens*, using the machine's existing login (Claude Pro/Max, ChatGPT) or API keys. A meeting ends in Granola and the follow-ups are booked before you are back at your desk. Sentry opens an issue and a fix branch is waiting for review. A payment fails, an issue gets a label, a form is submitted, an iOS Shortcut is tapped: the right skill runs once, with the event's data, on your machine, with your logins and your checkouts. Every delivery is signature-verified, filtered, de-duplicated, queued and recorded as a job you can inspect, resume or cancel.
+**A self-hosted webhook server for AI agents. Webhook in, agent out.** Something POSTs JSON to a URL on your Mac, and Claude Code or Codex runs an Agent Skill with that data. skillhook turns a Mac (or a Linux box) into a permanent, secure webhook endpoint that runs [Agent Skills](https://agentskills.io) (`SKILL.md` files) with Claude Code (`claude -p`) or Codex (`codex exec`) *the moment something happens*, using the machine's existing login (Claude Pro/Max, ChatGPT) or API keys. A meeting ends in Granola and the follow-ups are booked before you are back at your desk. Sentry opens an issue and a fix branch is waiting for review. A payment fails, an issue gets a label, a form is submitted, an iOS Shortcut is tapped: the right skill runs once, with the event's data, on your machine, with your logins and your checkouts. Every delivery is signature-verified, filtered, de-duplicated, queued and recorded as a job you can inspect, resume or cancel.
 
 ## Why not a scheduled task?
 
@@ -17,6 +17,17 @@ A scheduled task polls. It wakes up every N minutes, looks for work, usually fin
 | Where | wherever the scheduler runs | your machine: your logins, your checkouts, your MCP servers, your `CLAUDE.md` |
 
 Give everything that has a trigger a webhook. Anything that can call a URL can start a skill: SaaS webhooks (Granola, Sentry, GitHub, Linear, Stripe, Slack, Standard Webhooks), Zapier and Make, iOS Shortcuts, `curl`, another agent. The work that has no trigger (a sweep of whatever is overdue, a weekday digest, a weekly report, a nightly clean-up) gets a [`schedule:`](#scheduled-hooks) on the same skill or hook, version-controlled next to the webhooks: skillhook fires it on time in the zone you name, catches up slots missed while the machine slept, and never runs one twice.
+
+## How it compares
+
+Checked on 2026-12-23 against each project's own documentation.
+
+| | Where the agent runs | What starts it | Choose it when |
+|---|---|---|---|
+| **skillhook** | A new headless Claude Code or Codex run on your machine for each event, with your login, checkouts and MCP servers | Any webhook (signature verified), a schedule, the CLI, MCP or HTTP | Events should start work on your own machine with no session open, and every delivery should leave a job you can inspect and replay |
+| [Claude Code channels](https://code.claude.com/docs/en/channels) | The Claude Code session you already have open; events arrive only while it is open (research preview) | A channel plugin: Telegram, Discord, iMessage, or a webhook receiver you write | You want events in a conversation that is already running |
+| [Claude Code cloud scheduled tasks](https://code.claude.com/docs/en/routines) (formerly routines) | A Claude Code cloud session, by default on Anthropic's infrastructure (research preview) | A schedule, an authenticated API call or a GitHub event | The work needs a repository and connectors, not your machine |
+| [adnanh/webhook](https://github.com/adnanh/webhook) | Whatever command you configure | Any HTTP request that matches your rules | You want a plain webhook-to-command server and will write the agent call, prompt safety and job records yourself |
 
 ## How it works
 
@@ -80,6 +91,8 @@ Runs the skill in-process, no HTTP involved: the agent summarizes the payload, w
 skillhook service install
 ```
 
+A user has one skillhook service. When it already serves another home directory (`--dir`), `install`, `restart` and `uninstall` refuse and name that home; `install --force` replaces it.
+
 Installs a launchd LaunchAgent (macOS) or a systemd user unit (Linux) that runs `skillhook serve` at login and keeps it alive. `skillhook serve` runs it in the foreground instead.
 
 ```bash
@@ -94,7 +107,28 @@ skillhook send hello --wait 60
 
 Signs a test payload the way the skill's auth expects, POSTs it to `/hooks/hello` on the running server and prints the job result. Add `--public` to go through the public URL.
 
-Then create your own skill with `skillhook skills new <name>` or copy an example with `skillhook skills add sentry-triage`, and give the URL from `skillhook url <name>` plus the secret to the sender.
+Without a public URL the same webhook already works on the machine itself: `skillhook url hello --local` prints it, and a sender puts the secret in `Authorization: Bearer …`:
+
+```bash
+TOKEN=$(grep '^SKILLHOOK_SECRET_HELLO=' ~/.skillhook/.env | cut -d= -f2-)
+curl -X POST 'http://127.0.0.1:8787/hooks/hello?wait=60' -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"name":"world"}'
+```
+
+Two defaults to know before a sender you do not control gets the URL. Claude runs a skill with `permission_mode: bypassPermissions` (every tool, no prompts) unless the skill or `runners.claude` narrows it, for example with `claude: { permission_mode: acceptEdits, allowed_tools: [Read, Write] }`; see [docs/security.md](docs/security.md). And skillhook updates itself (`skillhook config set auto_update false` turns that off).
+
+Then create your own skill with `skillhook skills new <name>` (`--hide-secret` keeps the generated secret out of the output, for an agent's transcript) or copy an example with `skillhook skills add sentry-triage`, and give the URL from `skillhook url <name>` plus the secret to the sender.
+
+### Receive webhooks while the machine sleeps
+
+A sleeping machine cannot take a request, whichever tunnel it uses. A hosted URL on Skillhook Cloud takes it and hands it over when the machine is back; nothing on the machine is exposed and no Tailscale is needed. The Free plan includes hosted URLs; `skillhook pricing` prints every plan's price and limits without a key.
+
+1. A person signs in (or up) at [skillhook.dev/pair](https://skillhook.dev/pair) and gets a one-time code.
+2. On the machine, with the server running: `skillhook cloud connect --code XXXX-XXXX`
+3. `skillhook cloud login` opens the browser for the person to approve a key. Creating a hosted URL needs the admin scope. Steps 1 and 3 are the only ones an agent cannot do alone.
+4. `skillhook cloud machines` shows the machine's name, then `skillhook cloud enable_hosted_url <machine> <skill>` prints the URL.
+5. Give the sender that URL and the same secret as before. The machine still verifies every delivery itself.
+
+The sender gets `202` at once and never the result (`?wait=` does not apply), and a delivery the machine has not collected after 72 hours expires. Payloads and results are also uploaded for the dashboard unless `cloud.upload_payloads` and `cloud.upload_artifacts` are `false`; [docs/cloud.md](docs/cloud.md) has the rest. To stay without the cloud, keep the machine awake instead: [keeping a Mac awake](docs/operations.md#keeping-a-mac-awake).
 
 ## Skillhook Cloud
 

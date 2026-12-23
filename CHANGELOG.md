@@ -4,6 +4,14 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- `skillhook service install`, `restart` and `uninstall` (and the MCP `service` tool) no longer replace or stop a service that serves another home directory: they refuse and name that home. `service install --force` replaces it. `service status`, `doctor` and `health` say which home the installed service serves, and `update --install` leaves another home's service to restart itself.
+- `skillhook skills list` no longer says "No skills in …" under a list of skills, and shows that hint when there are none.
+- `skillhook run --dry-run` shows the real skillhook home in the command and environment, and removes its temporary directory.
+- `skillhook skills new` and `skills add` say which permission mode Claude will use and how to narrow it. `--hide-secret` keeps the generated secret out of the output.
+- The disk check says how full the volume is, what its warning means and whether agent jobs still run.
+- The README, `llms.txt`, `init`, `doctor` and `--help` give the exact steps for receiving webhooks while the machine sleeps, starting at https://skillhook.dev/pair, and a plain `curl` call for a local webhook.
+- The README and the npm description open with what skillhook does in the words people search for, and the README compares it with Claude Code channels, cloud scheduled tasks and adnanh/webhook.
+
 ## 0.31.1 (2026-12-22)
 
 - While host load reduces the job limit, one `shell` job at a time can still start, up to `concurrency`. Long agent jobs no longer hold back webhook relays and host guards.

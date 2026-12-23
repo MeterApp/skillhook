@@ -324,6 +324,8 @@ Never: the account's directory or any other path (the CLI's binary, `CLAUDE_CONF
 
 ## Hosted URLs
 
+To set one up from a terminal: a person signs in at `https://skillhook.dev/pair` for a one-time code; `skillhook cloud connect --code XXXX-XXXX` on the machine; `skillhook cloud login` (the person approves a key with admin access, which creating a hosted URL needs); `skillhook cloud machines` for the machine's name; `skillhook cloud enable_hosted_url <machine> <skill>`, which `skillhook cloud get_hosted_url <machine> <skill>` reads back. Give the sender that URL and the skill's own secret. Creating a second URL for the same skill ends the first at once.
+
 Temporary loopback transport failures, HTTP 429 rate limits and HTTP 5xx responses
 remain unacknowledged, so Cloud can redeliver them after its lease expires and
 until the hosted delivery expires (currently 72 hours). This does not retry a

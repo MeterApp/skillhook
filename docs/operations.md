@@ -93,8 +93,9 @@ Linux, a systemd user unit:
 
 Requirements and caveats:
 
+- A user has one skillhook service. When the installed one serves another home, `install`, `restart` and `uninstall` (and the MCP `service` tool) change nothing, exit 1 and name that home; `skillhook service status` shows it as `home`. `skillhook service install --force` replaces it. Run a second home with `skillhook serve --dir <home>` on its own port.
 - The service points at the compiled `dist/cli.js` of the installation that ran `service install`. An npm install ships it; a git checkout needs `npm run build` first, otherwise install fails with `Compiled CLI not found`.
-- Re-run `skillhook service install` after moving or reinstalling skillhook, switching Node installations, or changing `SKILLHOOK_HOME`. Run `skillhook service restart` after editing `skillhook.json`; skills and secrets reload without a restart.
+- Re-run `skillhook service install` after moving or reinstalling skillhook, switching Node installations, or changing `SKILLHOOK_HOME` (add `--force` then: the installed service still names the old home). Run `skillhook service restart` after editing `skillhook.json`; skills and secrets reload without a restart.
 - The service runs as your user, with your Claude and Codex logins. `claude login` / `codex login` must have been done by that same user.
 
 ```bash
