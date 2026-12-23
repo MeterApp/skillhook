@@ -13,6 +13,7 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 - The bundled `github-issue-triage` example no longer runs with full permissions: Claude may read, edit and use `git` and `gh`, and you add your test command. Copies made earlier are unchanged.
 - On Linux without a systemd user session, `service install` says so and what to do instead of failing with an empty message, and `doctor` stops recommending it.
 - `doctor` no longer warns about Tailscale when hosted URLs receive the machine's webhooks, and names `claude setup-token` for machines without a browser. `run --dry-run` prints the system prompt once. The README states the 20 GiB of free disk agent runs need.
+- `jobs list` shows progress in its `human` column only while a job runs, and `--help` links the documentation of the installed version.
 - The README and the npm description open with what skillhook does in the words people search for, and the README compares it with Claude Code channels, cloud scheduled tasks and adnanh/webhook.
 
 ## 0.31.1 (2026-12-22)

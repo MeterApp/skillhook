@@ -148,7 +148,7 @@ async function printCreated(ctx: Ctx, ops: ReturnType<typeof createOps>, result:
   const hidden = Boolean(generated) && bool(ctx.flags, "hide-secret");
   if (generated && hidden) lines.push(`  secret: ${secret?.env} in ${ctx.paths.envFile} (not printed)`);
   else if (generated) lines.push("", `  ${secret?.env}=${generated}`, "  (shown once; stored in .env)");
-  if (runner === "claude") lines.push("", `Permissions: claude runs this skill with permission_mode ${mode}${mode === "bypassPermissions" ? " (every tool, no prompts)" : ""}. To narrow it for payloads from outside, add to the skillhook: block:`, "  claude: { permission_mode: acceptEdits, allowed_tools: [Read, Write] }");
+  if (runner === "claude") lines.push("", `Permissions: claude runs this skill with permission_mode ${mode}${mode === "bypassPermissions" ? " (every tool, no prompts). To narrow it for payloads from outside, add to the skillhook: block:" : "."}`, ...(mode === "bypassPermissions" ? ["  claude: { permission_mode: acceptEdits, allowed_tools: [Read, Write] }"] : []));
   lines.push("", `Edit the instructions, then test with: skillhook run ${result.skill.name} --payload '{"example":true}'`);
   ctx.print(lines.join("\n"), { ok: true, name: result.skill.name, file: result.file, url, auth: result.skill.auth.type, secret_env: result.secret?.env ?? null, secret: hidden ? null : generated ?? null, ...(hidden ? { secret_hidden: true } : {}), ...(runner === "claude" ? { permission_mode: mode } : {}), auth_note: result.authNote });
   return 0;

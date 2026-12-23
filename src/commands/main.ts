@@ -107,7 +107,7 @@ Agents
 
 Global options: --dir <path> (default $SKILLHOOK_HOME or ~/.skillhook), --json, --help, --version
 skillhook <command> --help (or skillhook help <command>) prints its usage and runs nothing; a mistake prints it too.
-Docs: https://github.com/MeterApp/skillhook   For agents: https://raw.githubusercontent.com/MeterApp/skillhook/main/llms.txt
+Docs of this version: https://github.com/MeterApp/skillhook/tree/v${VERSION}/docs   For agents: https://raw.githubusercontent.com/MeterApp/skillhook/v${VERSION}/llms.txt
 `;
 
 export interface Command {
