@@ -2,7 +2,7 @@ import type { CapacitySnapshot } from "./capacity.js";
 import { JobTrace, ResourceMonitor, type JobResources } from "./resource-trace.js";
 import type { AccountWatch } from "./account-watch.js";
 import { resumeAccount } from "./session-account.js";
-import { budgetError, meterCodex, withNestedCodex } from "./codex-meter.js";
+import { budgetError, meterCodex, meterInstalled, MeterMissingError, withNestedCodex } from "./codex-meter.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { assertJobDisk } from "./disk.js";
 import { EventEmitter } from "node:events";
@@ -49,6 +49,10 @@ export interface QueueDeps {
   readiness?: ReadinessCache;
   /** Injected measurements for disk admission regressions. */
   diskCheck?: typeof assertJobDisk;
+  /** Is the Codex wrapper on disk? Injected by tests of an update in progress. */
+  meterInstalled?: () => boolean;
+  /** How long a job waits for an update to put the package back (default 10 min). */
+  meterWaitMs?: number;
   /** What runs taught about each account (`jobs/.accounts.json`); default: next to the job store's directories. */
   accountStates?: AccountStateStore;
   /** Shared with the daemon's periodic billing checks. */
@@ -138,6 +142,7 @@ interface Running {
 const USAGE_NEWS_MS = 60_000;
 const STDOUT_KEEP = 32 * 1024 * 1024;
 const KILL_GRACE_MS = 10_000;
+const METER_WAIT_MS = 10 * 60_000;
 /** How often the progress files of running jobs are read. */
 const PROGRESS_POLL_MS = 1000;
 /** Slack after a question's `wait_until` before the timeout clock restarts by itself (the agent should have given up by then). */
@@ -921,8 +926,19 @@ export class JobQueue extends EventEmitter {
     }
   }
 
+  /** True once the Codex wrapper is back, or the job was cancelled or the queue stopped (the next attempt reports which). */
+  private async meterReturns(running: Running): Promise<boolean> {
+    const installed = this.deps.meterInstalled ?? meterInstalled;
+    const until = Date.now() + (this.deps.meterWaitMs ?? METER_WAIT_MS);
+    while (Date.now() < until) {
+      if (running.cancelled || this.stopping || installed()) return true;
+      await new Promise((r) => setTimeout(r, Math.min(250, Math.max(1, until - Date.now()))));
+    }
+    return false;
+  }
+
   /** One run of the job's runner: spawn, stream, wait, parse. Does not finish the job. */
-  private async attempt(running: Running, skill: Skill, index: number): Promise<AttemptResult> {
+  private async attempt(running: Running, skill: Skill, index: number, waited = false): Promise<AttemptResult> {
     const { store, config, logger } = this.deps;
     const job = running.project ? { ...running.job, project_commit: running.project.commit } : running.job;
     const startedAt = nowIso();
@@ -971,10 +987,16 @@ export class JobQueue extends EventEmitter {
 
     const { runner, ctx, invocation } = prepared;
     try {
-      if (!meterCodex(runner.name, store.pathsFor(job.id).dir, invocation.env, config.runners.codex.daily_budget)) {
+      if (!meterCodex(runner.name, store.pathsFor(job.id).dir, invocation.env, config.runners.codex.daily_budget, this.deps.meterInstalled)) {
         return fail(budgetError, { kind: "budget", retryable: false, message: budgetError });
       }
     } catch (error) {
+      // npm removes the package while it installs an update, for minutes on a busy host. Nothing has run yet: wait for
+      // it, then prepare again, so the checks above (account, project, disk, cancellation) are fresh.
+      if (error instanceof MeterMissingError && !waited) {
+        logger.warn("waiting for the skillhook package; an update may be installing", { job: job.id, skill: job.skill });
+        if (await this.meterReturns(running)) return this.attempt(running, skill, index, true);
+      }
       const message = errorMessage(error);
       return fail(message, { kind: "budget", retryable: false, message });
     }

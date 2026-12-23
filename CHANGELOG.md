@@ -7,6 +7,7 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 ## 0.31.1 (2026-12-22)
 
 - While host load reduces the job limit, one `shell` job at a time can still start, up to `concurrency`. Long agent jobs no longer hold back webhook relays and host guards.
+- Jobs that start while npm replaces the skillhook package wait up to ten minutes for it instead of failing with "Codex meter is missing". A budget or pause on Codex still applies after the wait.
 
 ## 0.31.0 (2026-12-21)
 
