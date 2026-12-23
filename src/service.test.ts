@@ -1,7 +1,7 @@
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { otherHomeRefusal, parseLinger, renderLaunchdPlist, renderSystemdUnit, runModeOf, serviceHomeOf, serviceSpec } from "./service.js";
+import { hasSystemdUser, otherHomeRefusal, parseLinger, renderLaunchdPlist, renderSystemdUnit, runModeOf, serviceHomeOf, serviceSpec } from "./service.js";
 import { tempHome } from "./test-support/helpers.js";
 
 describe("service files", () => {
@@ -78,5 +78,12 @@ describe("a service of another home", () => {
     const link = path.join(mine.home, "links", "home");
     symlinkSync(other.home, link);
     expect(otherHomeRefusal({ ...other, home: link }, "install", file)).toBeUndefined();
+  });
+});
+
+describe("hasSystemdUser", () => {
+  it("needs a user manager that answers", async () => {
+    expect(await hasSystemdUser(async () => ({ code: 0, stdout: "PATH=/usr/bin", stderr: "" }))).toBe(true);
+    expect(await hasSystemdUser(async () => ({ code: 1, stdout: "", stderr: "spawn systemctl ENOENT" }))).toBe(false);
   });
 });

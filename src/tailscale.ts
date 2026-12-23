@@ -34,7 +34,7 @@ export async function run(command: string, args: string[], options: { timeoutMs?
     return { code: 0, stdout, stderr };
   } catch (error) {
     const e = error as { code?: number | string; stdout?: string; stderr?: string; message?: string };
-    return { code: typeof e.code === "number" ? e.code : 1, stdout: e.stdout ?? "", stderr: e.stderr ?? e.message ?? "" };
+    return { code: typeof e.code === "number" ? e.code : 1, stdout: e.stdout ?? "", stderr: typeof e.code === "number" ? (e.stderr ?? "") : e.stderr || e.message || "" };
   }
 }
 

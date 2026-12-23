@@ -14,6 +14,9 @@ skillhook:
       equals: issues                   # ping, issue_comment and other events are acknowledged and skipped
     - path: action
       in: [opened, labeled]
+  claude:                              # strangers can write issues: allow what the job needs, nothing else
+    permission_mode: acceptEdits       # a tool that is not listed is denied, never asked about
+    allowed_tools: ["Read", "Grep", "Glob", "Edit", "Write", "Bash(git:*)", "Bash(gh:*)"]   # EDIT: add your test command, e.g. "Bash(npm test:*)"
   # dedupe:
   #   path: issue.id                   # uncomment for at most one run per issue per 24 h (labels would then not re-trigger)
   # GitHub redeliveries reuse the X-GitHub-Delivery id, and skillhook already drops repeats of it.
@@ -67,7 +70,7 @@ First line: `FIX — <PR url>`, `TRIAGE — <comment url>` or `SKIP — <reason>
 
 ## Setup
 
-1. `skillhook skills add github-issue-triage`; set `cwd` in `~/.skillhook/skills/github-issue-triage/SKILL.md` to a clone whose `origin` is the repository. `gh auth status` must succeed as a user who may push branches and comment.
+1. `skillhook skills add github-issue-triage`; set `cwd` in `~/.skillhook/skills/github-issue-triage/SKILL.md` to a clone whose `origin` is the repository, and add your test command to `claude.allowed_tools` (without it the skill cannot run tests, so it only triages). `gh auth status` must succeed as a user who may push branches and comment.
 2. `skillhook secret generate GITHUB_WEBHOOK_SECRET` — copy the value (shown once).
 3. Repository → Settings → Webhooks → Add webhook. Payload URL: the output of `skillhook url github-issue-triage`. Content type: `application/json`. Secret: the value from step 2. "Let me select individual events" → **Issues** only. Add webhook.
 4. GitHub immediately sends a `ping`; in Recent Deliveries it should show `200` with `"skipped": true` — the filter did its job. `skillhook doctor` shows the skill ✓.

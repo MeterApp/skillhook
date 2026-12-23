@@ -187,6 +187,15 @@ function inContainer(env: NodeJS.ProcessEnv): boolean {
   return env.SKILLHOOK_CONTAINER === "1";
 }
 
+/** Hosted URLs already receive this machine's webhooks, so a missing tunnel is not a problem to fix. */
+export function excuseTunnel(checks: Check[], hosted: number): void {
+  const tunnel = hosted ? checks.find((c) => c.name === "tailscale" && c.status === "warn") : undefined;
+  if (!tunnel) return;
+  tunnel.status = "skip";
+  tunnel.detail += `; not needed: ${hosted === 1 ? "a hosted URL" : `${hosted} hosted URLs`} on Skillhook Cloud already ${hosted === 1 ? "receives" : "receive"} webhooks for this machine`;
+  delete tunnel.hint;
+}
+
 export async function runHealth(paths: Paths, options: HealthOptions = {}): Promise<HealthReport> {
   const started = Date.now();
   const env = options.env ?? process.env;
@@ -357,7 +366,7 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
     else if (byLogin || apiKey) check("runners", "claude", "ok", `${version}${byLogin ? claude.auth.detail : `${claudeKey} set`}`, undefined, data);
     else if (claudeAuth === "api_key") check("runners", "claude", "fail", `${version}no ANTHROPIC_API_KEY (runners.claude.auth is api_key)`, "skillhook secret set ANTHROPIC_API_KEY, or skillhook config set runners.claude.auth auto", data);
     else if (claudeAuth === "login") check("runners", "claude", "fail", `${version}${claude.auth.detail}`, "run `claude login` in a terminal (runners.claude.auth is login: API keys are not used)", data);
-    else check("runners", "claude", "fail", `${version}${claude.auth.detail}`, "run `claude login` in a terminal (subscription) or put ANTHROPIC_API_KEY in .env", data);
+    else check("runners", "claude", "fail", `${version}${claude.auth.detail}`, "run `claude login` in a terminal (subscription) or put ANTHROPIC_API_KEY in .env; without a browser: `claude setup-token` elsewhere, then skillhook secret set CLAUDE_CODE_OAUTH_TOKEN --stdin", data);
   }
   // Each configuration directory skills name is its own login: one that is logged out sends its skills to the fallback.
   if (config && claudeDirs.size) {
@@ -552,6 +561,7 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
     linkStatus = running?.health.cloud;
     check("skillhook", "server", running ? "ok" : "warn", running ? `running at ${baseUrl} (v${running.health.version}${running.health.queue ? `, ${running.health.queue.running} running / ${running.health.queue.queued} queued` : ""})` : `not running at ${baseUrl}`, running ? undefined : "run: skillhook serve   (or: skillhook service install)", { base_url: baseUrl, running: Boolean(running), version: running?.health.version ?? null });
   }
+  excuseTunnel(checks, Object.keys(linkStatus?.ingress_urls ?? {}).length);
   if (config) {
     const cloud = config.cloud;
     const url = resolveCloudUrl(env, cloud);

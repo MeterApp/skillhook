@@ -38,7 +38,7 @@ export async function serviceCommand(ctx: Ctx): Promise<number> {
     }
     case "status": {
       const status = await serviceStatus(ctx.paths);
-      const text = status.platform === "unsupported" ? "No launchd/systemd on this platform" : `${status.platform}: ${status.installed ? "installed" : "not installed"}${status.running ? `, running (pid ${status.pid})` : status.installed ? ", not running" : ""}${status.home ? `\n  home: ${status.home}${status.other_home ? `   (not this one: ${ctx.paths.home} has no service)` : ""}` : ""}\n  file: ${status.file}\n  logs: ${status.logFile}`;
+      const text = status.platform === "unsupported" ? (status.detail ?? "No launchd/systemd on this platform") : `${status.platform}: ${status.installed ? "installed" : "not installed"}${status.running ? `, running (pid ${status.pid})` : status.installed ? ", not running" : ""}${status.home ? `\n  home: ${status.home}${status.other_home ? `   (not this one: ${ctx.paths.home} has no service)` : ""}` : ""}\n  file: ${status.file}\n  logs: ${status.logFile}`;
       ctx.print(text, status);
       return status.installed ? 0 : 1;
     }
