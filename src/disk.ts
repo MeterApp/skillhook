@@ -26,6 +26,16 @@ export async function diskConsumers(home: string): Promise<string> {
     .map(({ name, kib }) => `${name}=${kib === null ? "unmeasured (bounded scan)" : `${(kib / 1024 ** 2).toFixed(1)} GiB`}`).join(", ");
 }
 
+/** Room for an agent run in every directory? A directory that cannot be measured counts as room: `assertJobDisk` reports it. */
+export function hasAgentDisk(dirs: string[], measure: (dir: string) => { bavail: number | bigint; bsize: number | bigint } = (dir) => statfsSync(dir)): boolean {
+  return dirs.every((dir) => {
+    try {
+      const { bavail, bsize } = measure(dir);
+      return !(Number(bavail) * Number(bsize) < AGENT_DISK_MINIMUM);
+    } catch { return true; }
+  });
+}
+
 /** Every attempt, including fallbacks, is checked before preparing/spawning a runner. */
 export async function assertJobDisk(jobsDir: string, cwd: string, runner: string, measure: (dir: string) => { bavail: number | bigint; bsize: number | bigint } = (dir) => statfsSync(dir), consumers: (home: string) => string | Promise<string> = diskConsumers): Promise<void> {
   const minimum = runner === "shell" ? SHELL_DISK_MINIMUM : AGENT_DISK_MINIMUM;

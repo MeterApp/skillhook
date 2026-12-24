@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { assertJobDisk } from "./disk.js";
+import { AGENT_DISK_MINIMUM, assertJobDisk, hasAgentDisk } from "./disk.js";
 import { capacityTarget } from "./capacity.js";
 import { describe, expect, it, vi } from "vitest";
 import { loadConfig } from "./config.js";
@@ -67,6 +67,7 @@ describe("capacity-aware dispatch", () => {
     const release = new Map<string, () => void>();
     const queue = new JobQueue({
       store, config, registry: new SkillRegistry(paths.skillsDir), secrets: () => ({}), logger: silentLogger,
+      diskRoom: () => true,
       diskCheck: async (_jobs, _cwd, runner) => new Promise<void>((resolve) => { const id = `${runner}-${started.length}`; started.push(id); release.set(id, resolve); }),
     });
     const add = (name: string, runner: "shell" | "claude") => {
@@ -108,6 +109,7 @@ describe("capacity-aware dispatch", () => {
     const queue = new JobQueue({
       store, config, registry: new SkillRegistry(paths.skillsDir), secrets: () => ({}), logger: silentLogger,
       readiness: new ReadinessCache({ config: () => config, env: () => ({}), check: async (runner) => ({ runner, found: true, authenticated: true, ready: true, detail: "ready", checked_at: "2026-12-22T00:00:00Z" }) }),
+      diskRoom: () => true,
       diskCheck: async (_jobs, _cwd, runner) => { started.push(runner); if (runner !== "shell") await new Promise<void>((resolve) => { release.push(resolve); }); },
     });
     const add = (skillMd: string) => {
@@ -132,6 +134,72 @@ describe("capacity-aware dispatch", () => {
       const stopped = queue.shutdown();
       for (const finish of release) finish();
       await stopped;
+    }
+  });
+});
+
+describe("waiting for free disk", () => {
+  const AGENT = "---\nname: agent\ndescription: Agent.\nskillhook:\n  runner: claude\n---\nBody\n";
+  const setup = (deps: { diskWaitMs?: number }) => {
+    const paths = tempHome("skillhook-disk-wait-");
+    writeConfigFile(paths, { concurrency: 1, runners: { claude: { command: FAKE_CLAUDE } } });
+    const config = loadConfig(paths);
+    const store = new JobStore(paths.jobsDir, { maxJobs: 100, dedupeWindowSeconds: 60 });
+    const disk = { free: 0, checks: 0 };
+    const queue = new JobQueue({
+      store, config, registry: new SkillRegistry(paths.skillsDir), secrets: () => ({}), logger: silentLogger, diskPollMs: 10, ...deps,
+      diskRoom: (dirs) => { disk.checks++; return hasAgentDisk(dirs, () => ({ bavail: disk.free, bsize: 1 })); },
+      diskCheck: (jobs, cwd, runner) => assertJobDisk(jobs, cwd, runner, () => ({ bavail: runner === "shell" ? AGENT_DISK_MINIMUM : disk.free, bsize: 1 }), () => "jobs=4 GiB"),
+    });
+    const add = (skillMd: string) => {
+      const { job } = createAdhocJob({ config, store }, { skillMd, payload: {} });
+      queue.enqueue(job);
+      return job;
+    };
+    return { store, queue, disk, add };
+  };
+
+  it("keeps an agent job queued without a slot, lets a shell job pass, and starts it once when space returns", async () => {
+    const { store, queue, disk, add } = setup({});
+    try {
+      const agent = add(AGENT);
+      await vi.waitFor(() => expect(disk.checks).toBeGreaterThan(2));
+      expect(queue.stats()).toMatchObject({ running: 0, queued: 1 });
+      const shell = add(SHELL_SKILL);
+      expect((await queue.waitFor(shell.id, 5000))?.status).toBe("succeeded");
+      expect(store.get(agent.id)?.status).toBe("queued");
+      disk.free = AGENT_DISK_MINIMUM;
+      const done = await queue.waitFor(agent.id, 10_000);
+      expect(done).toMatchObject({ status: "succeeded" });
+      expect(done?.attempts).toBeUndefined();
+    } finally {
+      await queue.shutdown();
+    }
+  });
+
+  it("refuses the job with the disk details when the wait is used up", async () => {
+    const { queue, disk, add } = setup({ diskWaitMs: 60 });
+    try {
+      const done = await queue.waitFor(add(AGENT).id, 5000);
+      expect(disk.checks).toBeGreaterThan(1);
+      expect(done).toMatchObject({ status: "failed", failure: { kind: "unknown", retryable: false }, error: expect.stringContaining("jobs=4 GiB") });
+    } finally {
+      await queue.shutdown();
+    }
+  });
+
+  it("can cancel a waiting job, and stops asking about the disk", async () => {
+    const { queue, disk, add } = setup({});
+    try {
+      const { id } = add(AGENT);
+      await vi.waitFor(() => expect(disk.checks).toBeGreaterThan(0));
+      expect(queue.cancel(id)).toBe(true);
+      expect((await queue.waitFor(id, 5000))?.status).toBe("cancelled");
+      const { checks } = disk;
+      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+      expect(disk.checks).toBe(checks);
+    } finally {
+      await queue.shutdown();
     }
   });
 });
@@ -213,7 +281,7 @@ describe("JobQueue when the readiness probe hangs", () => {
         return new Promise<RunnerReadiness>(() => {}); // the CLI is stuck behind a dialog: no answer, ever
       },
     });
-    const queue = new JobQueue({ store, config, registry, secrets, fileSecrets: secrets, logger: silentLogger, readiness });
+    const queue = new JobQueue({ store, config, registry, secrets, fileSecrets: secrets, logger: silentLogger, readiness, diskRoom: () => true, diskCheck: async () => {} });
     const first = createAdhocJob({ config, store }, { skillMd: CLAUDE_SKILL, payload: { n: 1 } }).job;
     const second = createAdhocJob({ config, store }, { skillMd: CLAUDE_SKILL, payload: { n: 2 } }).job;
     const started = Date.now();
@@ -239,7 +307,7 @@ describe("JobQueue when the readiness probe hangs", () => {
     const registry = new SkillRegistry(paths.skillsDir);
     const secrets = () => loadSecrets(paths, {});
     const readiness = new ReadinessCache({ config: () => probeConfig, env: () => ({ PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "/" }) });
-    const queue = new JobQueue({ store, config, registry, secrets, fileSecrets: secrets, logger: silentLogger, readiness });
+    const queue = new JobQueue({ store, config, registry, secrets, fileSecrets: secrets, logger: silentLogger, readiness, diskRoom: () => true, diskCheck: async () => {} });
     const { job } = createAdhocJob({ config, store }, { skillMd: CLAUDE_SKILL, payload: {} });
     const started = Date.now();
     queue.enqueue(job);

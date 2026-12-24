@@ -4,6 +4,7 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- On a nearly full disk, Claude Code and Codex jobs stay queued for up to an hour, without holding a slot, and start when 20 GiB is free again. Before, they failed at once. Shell jobs still run, so cleanup can free the space.
 - `skillhook service install`, `restart` and `uninstall` (and the MCP `service` tool) no longer replace or stop a service that serves another home directory: they refuse and name that home. `service install --force` replaces it. `service status`, `doctor` and `health` say which home the installed service serves, and `update --install` leaves another home's service to restart itself.
 - `skillhook skills list` no longer says "No skills in …" under a list of skills, and shows that hint when there are none.
 - `skillhook run --dry-run` shows the real skillhook home in the command and environment, and removes its temporary directory.
