@@ -625,7 +625,15 @@ sensors leave gaps. Use `skillhook config unset resource_worktrees.codex` to dis
 
 Every runner attempt (including fallbacks and replays) checks free space on both
 the job store and workspace volumes. Claude/Codex require 20 GiB; small shell
-relays and cleanup commands require 256 MiB so they can recover headroom. A failed
+relays and cleanup commands require 256 MiB so they can recover headroom.
+
+An agent job that finds less than 20 GiB free stays `queued`. It holds no slot and other
+jobs pass it. The disk is read again every 15 seconds. The job starts when space returns
+and is refused after 60 minutes. The log says when a wait starts and ends. A server
+restart keeps the job and starts the 60 minutes again. Shell jobs never wait. A job that
+already left the queue (a fallback or a retry) is refused at once.
+
+A failed
 or unavailable measurement fails the job before spawning, with a replay hint.
 Low-space failures name bounded size measurements of Skillhook workspaces, jobs
 and logs; a scan that exceeds its deadline is explicitly unmeasured. The health

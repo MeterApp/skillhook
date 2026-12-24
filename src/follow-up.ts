@@ -15,6 +15,7 @@ import { NoQuestionError, type JobAnswer } from "./progress.js";
 import type { JobQueue } from "./queue.js";
 import type { SkillRegistry } from "./registry.js";
 import type { Skill } from "./skills.js";
+import { trimTrailing } from "./util.js";
 
 /** The longest prompt or follow-up a person may send (the same ceiling as an answer). */
 export const PROMPT_MAX = 20_000;
@@ -58,7 +59,7 @@ export function listPromptableProjects(registry: SkillRegistry, home?: string): 
  * path, or the directory itself. Only linked projects qualify, so the cloud never chooses an arbitrary directory.
  */
 export function resolveProject(registry: SkillRegistry, query: string, home?: string): ProjectMatch {
-  const wanted = query.trim().replace(/\/+$/, "");
+  const wanted = trimTrailing(query.trim(), "/");
   if (!wanted) throw new PromptError("invalid", "name the project to prompt", 400);
   const projects = listPromptableProjects(registry, home);
   const lower = wanted.toLowerCase();

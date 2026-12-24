@@ -215,7 +215,7 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
     const free = Number(stat.bavail) * Number(stat.bsize);
     const total = Number(stat.blocks) * Number(stat.bsize);
     const status = diskStatus(free, total);
-    check("system", "disk", status, `${gib(free)} GiB free of ${gib(total)} GiB (${Math.floor((1 - free / total) * 100)}% used) for ${paths.home}`, status !== "ok" ? `${free < AGENT_DISK_MINIMUM ? "below the 20 GiB agent jobs need, so they are refused" : "agent jobs still run (they need 20 GiB free); this warns from 85% used and fails from 90%"}: free regenerable caches or completed worktrees` : undefined, { free_bytes: free, total_bytes: total });
+    check("system", "disk", status, `${gib(free)} GiB free of ${gib(total)} GiB (${Math.floor((1 - free / total) * 100)}% used) for ${paths.home}`, status !== "ok" ? `${free < AGENT_DISK_MINIMUM ? "below the 20 GiB agent jobs need, so they wait up to an hour for space and are then refused" : "agent jobs still run (they need 20 GiB free); this warns from 85% used and fails from 90%"}: free regenerable caches or completed worktrees` : undefined, { free_bytes: free, total_bytes: total });
   } catch (error) {
     check("system", "disk", "skip", `could not read free space: ${errorMessage(error)}`);
   }

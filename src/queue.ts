@@ -4,7 +4,7 @@ import type { AccountWatch } from "./account-watch.js";
 import { resumeAccount } from "./session-account.js";
 import { budgetError, meterCodex, meterInstalled, MeterMissingError, withNestedCodex } from "./codex-meter.js";
 import { spawn, type ChildProcess } from "node:child_process";
-import { assertJobDisk } from "./disk.js";
+import { assertJobDisk, hasAgentDisk } from "./disk.js";
 import { EventEmitter } from "node:events";
 import { createWriteStream, existsSync, realpathSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -49,6 +49,12 @@ export interface QueueDeps {
   readiness?: ReadinessCache;
   /** Injected measurements for disk admission regressions. */
   diskCheck?: typeof assertJobDisk;
+  /** Is there room for an agent run now? Asked before an agent job leaves the queue. */
+  diskRoom?: (dirs: string[]) => boolean;
+  /** How long an agent job stays queued for free disk before it is refused (default 60 min). */
+  diskWaitMs?: number;
+  /** How often the free disk is read again while a job waits for it (default 15 s). */
+  diskPollMs?: number;
   /** Is the Codex wrapper on disk? Injected by tests of an update in progress. */
   meterInstalled?: () => boolean;
   /** How long a job waits for an update to put the package back (default 10 min). */
@@ -143,6 +149,8 @@ const USAGE_NEWS_MS = 60_000;
 const STDOUT_KEEP = 32 * 1024 * 1024;
 const KILL_GRACE_MS = 10_000;
 const METER_WAIT_MS = 10 * 60_000;
+const DISK_WAIT_MS = 60 * 60_000;
+const DISK_POLL_MS = 15_000;
 /** How often the progress files of running jobs are read. */
 const PROGRESS_POLL_MS = 1000;
 /** Slack after a question's `wait_until` before the timeout clock restarts by itself (the agent should have given up by then). */
@@ -164,6 +172,9 @@ export class JobQueue extends EventEmitter {
   private dispatchPaused = false;
   private capacity?: CapacitySnapshot;
   private dispatchScheduled = false;
+  /** Since when each queued agent job waits for free disk (by job id). */
+  private diskWaits = new Map<string, number>();
+  private diskTimer?: NodeJS.Timeout;
   private lastStartedWasReplay = true;
   private watcher?: NodeJS.Timeout;
   /** Typed `job.*` events (`job.queued`, `job.started`, `job.updated`, `job.cancelled`, `job.finished`). */
@@ -240,6 +251,7 @@ export class JobQueue extends EventEmitter {
     const queuedIndex = this.queued.findIndex((j) => j.id === id);
     if (queuedIndex >= 0) {
       const [job] = this.queued.splice(queuedIndex, 1);
+      this.diskWaits.delete(id);
       const updated = this.deps.store.update(id, { status: "cancelled", finished_at: nowIso(), error: "cancelled before it started", outcome: "failed" });
       this.deps.logger.info("job cancelled", { job: id, skill: job?.skill });
       this.events.emit("job.cancelled", { job: updated, state: "queued" });
@@ -315,6 +327,7 @@ export class JobQueue extends EventEmitter {
   async shutdown(): Promise<void> {
     this.stopping = true;
     this.resources.stop();
+    clearTimeout(this.diskTimer);
     if (this.watcher) clearInterval(this.watcher);
     this.watcher = undefined;
     for (const running of this.running.values()) {
@@ -377,6 +390,7 @@ export class JobQueue extends EventEmitter {
         if (!workspaces.has(key)) workspaces.set(key, this.workspaceFor(job, job.adhoc ? undefined : skill));
         const workspace = workspaces.get(key);
         if (workspace && running.some((r) => r.workspace?.key === workspace.key && (workspace.exclusive || r.workspace.exclusive))) continue;
+        if (job.runner !== "shell" && this.waitsForDisk(job, workspace?.cwd ?? job.cwd)) continue;
         this.queued.splice(index, 1);
         this.lastStartedWasReplay = replay;
         void this.execute(job, workspace);
@@ -384,6 +398,33 @@ export class JobQueue extends EventEmitter {
         return;
       }
     }
+  }
+
+  /**
+   * On a nearly full disk an agent job stays queued, without a slot, and other jobs pass it: space often returns within
+   * the hour. Once the wait is used up the job starts, and the check before its spawn refuses it with the details.
+   * Shell jobs never wait: they may be what frees the space.
+   */
+  private waitsForDisk(job: JobRecord, cwd = process.cwd()): boolean {
+    const since = this.diskWaits.get(job.id);
+    const room = (this.deps.diskRoom ?? hasAgentDisk)([this.deps.store.jobsDir, cwd]);
+    if (room || (since !== undefined && Date.now() - since >= (this.deps.diskWaitMs ?? DISK_WAIT_MS))) {
+      this.diskWaits.delete(job.id);
+      if (since !== undefined) this.deps.logger.info(room ? "disk space is back; starting the job" : "disk space did not return in time", { job: job.id, skill: job.skill, waited_ms: Date.now() - since });
+      return false;
+    }
+    if (since === undefined) {
+      this.diskWaits.set(job.id, Date.now());
+      this.deps.logger.warn("job waits in the queue for free disk space", { job: job.id, skill: job.skill, runner: job.runner });
+    }
+    if (!this.diskTimer) {
+      this.diskTimer = setTimeout(() => {
+        this.diskTimer = undefined;
+        this.scheduleDispatch();
+      }, this.deps.diskPollMs ?? DISK_POLL_MS);
+      this.diskTimer.unref();
+    }
+    return true;
   }
 
   private ensureWatcher(): void {

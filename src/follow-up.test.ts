@@ -47,6 +47,7 @@ describe("projects a prompt can name", () => {
     expect(resolveProject(ops.registry, "meterapp/skillhook-cloud", ops.home).dir).toBe(cloud);
     expect(resolveProject(ops.registry, "skillhook-cloud", ops.home).dir).toBe(cloud);
     expect(resolveProject(ops.registry, web, ops.home).dir).toBe(web);
+    expect(resolveProject(ops.registry, ` ${web}// `, ops.home).dir).toBe(web);
     expect(() => resolveProject(ops.registry, "/etc", ops.home)).toThrow(expect.objectContaining({ code: "unknown_project", status: 404 }));
     expect(() => resolveProject(ops.registry, "other", ops.home)).toThrow("linked: web, MeterApp/skillhook-cloud");
   });
