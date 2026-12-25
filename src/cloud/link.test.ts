@@ -518,6 +518,23 @@ describe("CloudLink", () => {
     await fake.waitFor(() => fake.requests.flatMap((r) => r.events).filter((e) => e.type === "link.started").length >= 2);
   });
 
+  it("treats a 403 the cloud did not write as a network block, not a disabled machine or a new session", async () => {
+    const { fake, link } = await setup();
+    const starts = () => fake.requests.flatMap((r) => r.events).filter((e) => e.type === "link.started").length;
+    link.start();
+    await waitUntil(() => link.status().state === "connected");
+    fake.mode = "blocked";
+    await waitUntil(() => link.status().state === "degraded");
+    expect(link.status().reason).toBe("network");
+    expect(link.status().last_error).toContain("403 from a firewall or proxy");
+    fake.mode = "ok";
+    await waitUntil(() => link.status().state === "connected");
+    expect(starts()).toBe(1);
+    fake.mode = "403";
+    await waitUntil(() => link.status().reason === "machine_disabled");
+    expect(link.status().state).toBe("disconnected");
+  });
+
   it("halves the batch when the cloud says it is too large, and gives up on an event that never fits", async () => {
     const { fake, link, events, store } = await setup();
     link.start();

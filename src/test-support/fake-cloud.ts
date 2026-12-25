@@ -27,7 +27,7 @@ export const FAKE_TOOLS = [
   { name: "report_issue", title: "Report a problem to Skillhook", description: "File a report with the Skillhook team.", scope: "fleet:read", kind: "write", input_schema: { type: "object", properties: { title: { type: "string" }, body: { type: "string" } }, required: ["title"], additionalProperties: false } },
 ] as const;
 
-export type FakeCloudMode = "ok" | "500" | "401" | "403" | "413" | "426" | "429" | "hang" | "garbage";
+export type FakeCloudMode = "ok" | "500" | "401" | "403" | "blocked" | "413" | "426" | "429" | "hang" | "garbage";
 
 const MINUTE = 60_000;
 
@@ -294,6 +294,9 @@ export class FakeCloud {
           return this.reply(res, 500, { ok: false, error: "server_error", message: "boom" });
         case "401":
           return this.reply(res, 401, { ok: false, error: "invalid_token", message: "token revoked" });
+        case "blocked": // a firewall's challenge page in front of the cloud
+          res.writeHead(403, { "content-type": "text/html" });
+          return void res.end("<!DOCTYPE html><title>Security Checkpoint</title>");
         case "403":
           return this.reply(res, 403, { ok: false, error: "machine_disabled", message: "disabled in the dashboard" });
         case "413":

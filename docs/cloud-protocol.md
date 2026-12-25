@@ -71,7 +71,7 @@ keep the ledger and revert to ordinary sync. Local transient failures still have
 | `rotate?` | `{token, old_valid_until}`: a new machine token to store; the old one keeps working until then. |
 | `notice?` | A line for the server log. |
 
-Errors are `SyncError` `{ok: false, error, message?, retry_after_ms?, min_protocol_version?}` with HTTP status: `401 invalid_token` and `403 machine_disabled` stop the link until the config or the token changes; `413 payload_too_large` halves the batch; `426 upgrade_required` retries in ten minutes; `429 rate_limited` honours `retry_after_ms`; `5xx` and network errors back off exponentially (1 s to 60 s with full jitter).
+Errors are `SyncError` `{ok: false, error, message?, retry_after_ms?, min_protocol_version?}` with HTTP status: `401 invalid_token` and `403 machine_disabled` stop the link until the config or the token changes; `413 payload_too_large` halves the batch; `426 upgrade_required` retries in ten minutes; `429 rate_limited` honours `retry_after_ms`; `5xx`, network errors and a `403` without `machine_disabled` (a firewall in front of the cloud) back off exponentially (1 s to 60 s with full jitter).
 
 ## Transient output
 
