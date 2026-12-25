@@ -20,7 +20,7 @@ import { automaticRestartWindow, installStopSignals, prepareRestart } from "../l
 import { createLogger } from "../logger.js";
 import { Scheduler } from "../scheduler.js";
 import { clearServerState, createServer, writeServerState, type ServerControl } from "../server.js";
-import { serviceStatus } from "../service.js";
+import { keptAliveByLaunchd, serviceStatus } from "../service.js";
 import { errorMessage } from "../util.js";
 import { attemptedRecently, autoUpdateEnabled, checkForUpdate, createRestartGate, detectInstall, installedAcceptsConfig, installedVersion, isNewerVersion, lastInstall, releaseNotesUrl, spawnBackgroundRefresh, UPDATE_CHECK_INTERVAL_MS } from "../update.js";
 import { VERSION } from "../version.js";
@@ -138,7 +138,7 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
   const control: ServerControl = {
     supervised: async () => {
       const status = await serviceStatus(ctx.paths);
-      return status.running && status.pid === process.pid;
+      return (status.running && status.pid === process.pid) || keptAliveByLaunchd(ctx.io.env);
     },
     restart: (options) => void stop("restart", options),
   };

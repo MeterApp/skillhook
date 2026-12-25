@@ -1,7 +1,7 @@
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { hasSystemdUser, otherHomeRefusal, parseLinger, renderLaunchdPlist, renderSystemdUnit, runModeOf, serviceHomeOf, serviceSpec } from "./service.js";
+import { hasSystemdUser, keptAliveByLaunchd, otherHomeRefusal, parseLinger, renderLaunchdPlist, renderSystemdUnit, runModeOf, serviceHomeOf, serviceSpec } from "./service.js";
 import { tempHome } from "./test-support/helpers.js";
 
 describe("service files", () => {
@@ -85,5 +85,32 @@ describe("hasSystemdUser", () => {
   it("needs a user manager that answers", async () => {
     expect(await hasSystemdUser(async () => ({ code: 0, stdout: "PATH=/usr/bin", stderr: "" }))).toBe(true);
     expect(await hasSystemdUser(async () => ({ code: 1, stdout: "", stderr: "spawn systemctl ENOENT" }))).toBe(false);
+  });
+});
+
+describe("keptAliveByLaunchd", () => {
+  const env = { XPC_SERVICE_NAME: "com.example.second-home" };
+  const printed = (pid: number, properties: string) => async (_command: string, args: string[]) => {
+    expect(args[0]).toBe("print");
+    expect(args[1]).toMatch(/\/com\.example\.second-home$/);
+    return { code: 0, stdout: `gui/501/com.example.second-home = {\n\tstate = running\n\tpid = ${pid}\n\tproperties = ${properties}\n}\n`, stderr: "" };
+  };
+
+  it("accepts a job under another label that launchd always starts again", async () => {
+    expect(await keptAliveByLaunchd(env, 42, printed(42, "keepalive | runatload | inferred program"), "darwin")).toBe(true);
+    expect(await keptAliveByLaunchd(env, 42, printed(42, "runatload | keepalive"), "darwin")).toBe(true);
+  });
+
+  it("refuses a child of the job, a job without KeepAlive, an unknown job and another platform", async () => {
+    expect(await keptAliveByLaunchd(env, 43, printed(42, "keepalive | runatload"), "darwin")).toBe(false);
+    expect(await keptAliveByLaunchd(env, 42, printed(42, "runatload | inferred program"), "darwin")).toBe(false);
+    expect(await keptAliveByLaunchd(env, 42, async () => ({ code: 113, stdout: "", stderr: "Could not find service" }), "darwin")).toBe(false);
+    expect(await keptAliveByLaunchd(env, 42, printed(42, "keepalive"), "linux")).toBe(false);
+  });
+
+  it("does not ask launchd for a process it did not start (a terminal has the name 0)", async () => {
+    const never = async () => { throw new Error("asked launchd"); };
+    expect(await keptAliveByLaunchd({}, 42, never, "darwin")).toBe(false);
+    expect(await keptAliveByLaunchd({ XPC_SERVICE_NAME: "0" }, 42, never, "darwin")).toBe(false);
   });
 });

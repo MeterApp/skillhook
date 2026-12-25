@@ -277,6 +277,20 @@ export async function serviceStatus(paths: Paths, label = SERVICE_LABEL): Promis
   return { platform: "unsupported", installed: false, running: false, file: "", logFile };
 }
 
+/**
+ * Whether launchd starts this process again when it exits, under a label of its own (a second home, a hand-written
+ * plist): `serviceStatus` only knows skillhook's label. launchd names the job in XPC_SERVICE_NAME, but children inherit
+ * that, so the job's pid must be this process. Only an unconditional KeepAlive counts, because a restart exits with 0.
+ */
+export async function keptAliveByLaunchd(env: NodeJS.ProcessEnv = process.env, pid = process.pid, probe: typeof run = run, platform = process.platform): Promise<boolean> {
+  const label = env.XPC_SERVICE_NAME;
+  if (platform !== "darwin" || !label || !/^[A-Za-z0-9][\w.-]+$/.test(label)) return false;
+  const result = await probe("launchctl", ["print", `gui/${uid()}/${label}`]);
+  return result.code === 0
+    && Number(/^\s*pid = (\d+)$/m.exec(result.stdout)?.[1]) === pid
+    && /^\s*properties = (?:.*\| )?keepalive(?: \||$)/m.test(result.stdout);
+}
+
 export type Linger = "yes" | "no" | "unknown";
 
 /** Parse `loginctl show-user <user> --property=Linger --value`: anything but a clean yes/no is "unknown". */
