@@ -90,6 +90,13 @@ export function findLastResultEvent(stdout: string): Record<string, unknown> | u
 }
 
 /**
+ * `claude -p` stops background agents ten minutes after the main agent's last turn, and the run then "succeeds" without
+ * their work. Agents go to the background by default and the main agent ends its turn to wait for them, so a job that
+ * splits its work lost it. 0 waits for them; the job's own timeout still stops the run.
+ */
+const BACKGROUND_WAIT = { CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0" };
+
+/**
  * Claude Code runner: `claude -p` with stream-json output. Reads the prompt from stdin, so
  * payload size is not bounded by argv limits. Guardrails travel in `--append-system-prompt`.
  */
@@ -124,7 +131,7 @@ export const claudeRunner: Runner = {
     const system = [ctx.guardrails, skillConfig.append_system_prompt].filter(Boolean).join("\n\n");
     args.push("--append-system-prompt", system);
     args.push(...runnerConfig.args, ...(skillConfig.args ?? []));
-    return { command, args, cwd: ctx.cwd, env: ctx.env, stdin: ctx.prompt };
+    return { command, args, cwd: ctx.cwd, env: { ...BACKGROUND_WAIT, ...ctx.env }, stdin: ctx.prompt };
   },
   onLine(line, state: StreamState) {
     const trimmed = line.trim();
