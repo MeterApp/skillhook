@@ -4,6 +4,8 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- The cloud link no longer reports `machine_disabled` when a firewall or proxy in front of Skillhook Cloud refuses a request with `403`. It reports `network`, retries with its usual backoff and does not count each attempt as a new session (`link.started`).
+
 ## 0.31.2 (2026-12-23)
 
 - Claude Code jobs no longer lose the work of background agents. Claude Code stopped them ten minutes after the main agent's last turn and the job counted as done. The run now waits for them, up to the job's timeout.

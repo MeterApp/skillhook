@@ -636,9 +636,16 @@ export class CloudLink {
         this.setState("disconnected", "token_revoked", error.message);
         return this.timing.revokedRetryMs;
       }
-      if (error.status === 403) {
+      if (error.status === 403 && error.code === "machine_disabled") {
         this.setState("disconnected", "machine_disabled", error.message);
         return this.timing.revokedRetryMs;
+      }
+      if (error.status === 403) {
+        // Not the cloud's own answer: a firewall or proxy in front of it refused the request. That passes by itself, so the
+        // machine is not disabled and coming back is not a new session.
+        this.failures++;
+        this.setState(this.failures >= 3 ? "degraded" : this.state, "network", "blocked before it reached Skillhook Cloud (403 from a firewall or proxy)");
+        return this.backoffMs();
       }
       if (error.status === 426) {
         this.setState("disconnected", "upgrade_required", `the cloud needs protocol ${error.minProtocolVersion ?? "?"} (this skillhook speaks ${PROTOCOL_VERSION}); update skillhook`);

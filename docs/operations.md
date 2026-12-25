@@ -549,6 +549,8 @@ Right after `expose`, Tailscale may still be issuing the certificate: wait a min
 
 The cloud refused the machine token: it was revoked on the dashboard, or the machine was disabled there. The link waits for the configuration or the token to change; pair again with a new code (`skillhook cloud connect --code … --force`) or stop it (`skillhook cloud disconnect`). `upgrade_required` means the cloud needs a newer skillhook (`skillhook update --install`). `skillhook cloud status` shows the last error.
 
+A `403` that Skillhook Cloud did not write itself (a firewall or proxy in front of it) is reported as `network` instead, and the link keeps retrying: the machine is not disabled and needs no new pairing.
+
 ### A job says `WAITING FOR A PERSON`
 
 The agent asked a question (`skillhook jobs show <id>` prints it) or finished with outcome `needs_human`. `skillhook jobs answer <id> "<answer>"` delivers the answer: to the running agent when it is still waiting, otherwise as a new job that continues the session. `skillhook jobs list --waiting` lists everything waiting.
