@@ -118,6 +118,7 @@ export function prepareRun(input: PrepareRunInput): PreparedRun {
     agentApi: agentApiMode === "mcp" && !bin ? "cli" : agentApiMode,
     bin: bin ? [bin.command, ...bin.args].map(shellQuote).join(" ") : undefined,
     humanWaitSeconds,
+    timeoutSeconds: settings.timeoutSeconds,
     resume,
   });
   if (input.writePrompt !== false) {

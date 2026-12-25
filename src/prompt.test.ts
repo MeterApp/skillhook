@@ -20,6 +20,32 @@ describe("renderTemplate", () => {
   });
 });
 
+describe("unattended-run rules", () => {
+  it("says that background work ends with the run, and the limit when it is known", () => {
+    expect(buildPrompt(input("Go.", {})).guardrails).toContain(`- A reply that says work is "still running" is not a result`);
+    expect(buildPrompt({ ...input("Go.", {}), timeoutSeconds: 900 }).guardrails).toContain("- This run is stopped after 15 minutes, with everything it started in the background. A reply");
+  });
+
+  it("asks for an early response file, except where the answer itself is the response", () => {
+    const structured = parseSkillDocument("---\nname: demo\ndescription: d\nskillhook:\n  response:\n    mode: structured\n---\nGo.", "/skills/demo");
+    expect(buildPrompt(input("Go.", {})).guardrails).toContain("Write the response file as soon as there is something to report");
+    const { guardrails } = buildPrompt({ ...input("Go.", {}), skill: structured });
+    expect(guardrails).not.toContain("Write the response file as soon");
+    expect(guardrails).toContain("Don't sit out a slow check, merge or deploy");
+  });
+
+  it("tells the agent to look for an open question before asking, when it can reach the job API", () => {
+    expect(buildPrompt({ ...input("Go.", {}), bin: "node /opt/skillhook.js" }).guardrails).toContain("run `node /opt/skillhook.js jobs list --waiting --json`");
+    expect(buildPrompt({ ...input("Go.", {}), agentApi: "none" }).guardrails).not.toContain("jobs list --waiting");
+  });
+
+  it("asks for one decision with options, and for an owner for every problem left open", () => {
+    const { guardrails } = buildPrompt(input("Go.", {}));
+    expect(guardrails).toContain('with "multiple": true');
+    expect(guardrails).toContain("give every problem you found and did not fix an owner");
+  });
+});
+
 describe("buildPrompt", () => {
   it("appends the event block when the body does not reference the payload", () => {
     const built = buildPrompt(input("# Demo\nHandle it.", { a: 1 }));
