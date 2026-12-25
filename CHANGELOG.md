@@ -5,6 +5,7 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 ## Unreleased
 
 - The cloud link no longer reports `machine_disabled` when a firewall or proxy in front of Skillhook Cloud refuses a request with `403`. It reports `network`, retries with its usual backoff and does not count each attempt as a new session (`link.started`).
+- The `server was blocked` log line has `cpu_ms`, the CPU time skillhook used during the stall. Far below `ms`, the server was waiting for the machine; near it, skillhook was computing.
 
 ## 0.31.2 (2026-12-23)
 

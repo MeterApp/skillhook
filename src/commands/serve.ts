@@ -102,7 +102,7 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
   const capacity = new CapacityMonitor(config, (snapshot) => queue.updateCapacity(snapshot));
   const loop = new LoopMonitor({ onStall: (stall) => {
     capacity.stall(stall.ms);
-    logger.warn("server was blocked", { ms: stall.ms, since: stall.at });
+    logger.warn("server was blocked", { ms: stall.ms, cpu_ms: stall.cpu_ms, since: stall.at });
   } });
   events.on("config.changed", ({ data }) => {
     if (data.applied.includes("concurrency") || data.applied.includes("concurrency_mode")) capacity.sample();
