@@ -4,6 +4,7 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- A busy server now gets to restart onto an installed update. The automatic restart waited 30 seconds for running jobs, every 15 minutes, so a machine whose jobs all run for minutes stayed on the old version. After an hour, and then every two hours, it now holds new jobs for up to ten minutes. Running jobs are never stopped for it.
 - The cloud link no longer reports `machine_disabled` when a firewall or proxy in front of Skillhook Cloud refuses a request with `403`. It reports `network`, retries with its usual backoff and does not count each attempt as a new session (`link.started`).
 - The `server was blocked` log line has `cpu_ms`, the CPU time skillhook used during the stall. Far below `ms`, the server was waiting for the machine; near it, skillhook was computing.
 - On macOS, a server that launchd keeps alive under its own label (a second home, a plist you wrote) now restarts itself after an update. Before, it said `not run by launchd or systemd` and stayed on the old version.
