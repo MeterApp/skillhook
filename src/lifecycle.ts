@@ -1,15 +1,25 @@
 import type { JobQueue } from "./queue.js";
 
+const BUSY_ATTEMPT_INTERVAL_MS = 15 * 60_000;
+const SHORT_DRAIN_SECONDS = 30;
+const LONG_DRAIN_SECONDS = 600;
+const LONG_DRAIN_FIRST = 4;
+const LONG_DRAIN_EVERY = 8;
+
 // A busy server used to drain for ten minutes, then start draining again
 // at the next minute boundary. Give queued webhooks a chance to run even
 // when another job lasts hours. An idle tick never has to wait for backoff.
+// A server whose jobs all run for minutes is never idle within 30 seconds, so
+// it stayed on the old version for good: after an hour of short attempts, and
+// every two hours from then on, one attempt waits ten minutes.
 export function automaticRestartWindow() {
   let nextBusyAttempt = 0;
+  let busyAttempts = 0;
   return (running: number, now = performance.now()): number | null => {
     if (running === 0) return 0;
     if (now < nextBusyAttempt) return null;
-    nextBusyAttempt = now + 15 * 60_000;
-    return 30;
+    nextBusyAttempt = now + BUSY_ATTEMPT_INTERVAL_MS;
+    return busyAttempts++ % LONG_DRAIN_EVERY === LONG_DRAIN_FIRST ? LONG_DRAIN_SECONDS : SHORT_DRAIN_SECONDS;
   };
 }
 
