@@ -322,10 +322,11 @@ late event-loop timer. Missing readings are ignored. The strongest constraint se
 | Target | Load per CPU | CPU busy | Memory available | Event-loop delay in the last 30 seconds |
 |---|---|---|---|---|
 | Half the ceiling | ≥ 1.5 | ≥ 95% | < 15% | |
-| Quarter of the ceiling | ≥ 2.5 | | < 10% | ≥ 2 seconds |
-| One job | ≥ 4 | | < 5% | ≥ 10 seconds |
+| Quarter of the ceiling | | | < 10% | ≥ 2 seconds |
+| One job | | | < 5% | ≥ 10 seconds |
 
-Fractions round up. A reduction never interrupts a running job. New work stays queued until there
+Load and CPU use never take more than half the ceiling. They count every process on the host, so CI and
+builds raise them while agents mostly wait on the network. Fractions round up. A reduction never interrupts a running job. New work stays queued until there
 is room. The daemon adds back at most one slot every 15 seconds and wakes queued work as slots
 return. While the limit is reduced, one `shell` job at a time may still start beyond it, up to
 `concurrency`, so relays and host guards keep running behind long agent jobs. If that job falls
