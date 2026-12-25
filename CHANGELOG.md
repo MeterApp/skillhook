@@ -4,6 +4,8 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.31.2 (2026-12-23)
+
 - Claude Code jobs no longer lose the work of background agents. Claude Code stopped them ten minutes after the main agent's last turn and the job counted as done. The run now waits for them, up to the job's timeout.
 - Agent jobs are told when they will be stopped, to wait for background work before they report, to write their response early, to look for an open question before asking the same one again, to finish as `needs_human`, with options a person can click, when a decision is left open, and to open an issue for a problem they leave behind.
 - On a nearly full disk, Claude Code and Codex jobs stay queued for up to an hour, without holding a slot, and start when 20 GiB is free again. Before, they failed at once. Shell jobs still run, so cleanup can free the space.
