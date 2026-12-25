@@ -142,7 +142,7 @@ function describeLifetime(input: PromptInput): string[] {
 function describeAsking(input: PromptInput): string[] {
   const bin = input.bin ?? "skillhook";
   return [
-    `- "needs_human" is one decision that a person can settle with a click: do the preparation first, put every choice in "options" with the one you "recommended", and set "multiple": true when the choices are independent. Finish what the skill and the repository's rules already allow without asking, and ask only about the rest.`,
+    `- If anything you found waits on a person's decision, finish as "needs_human", even when the rest is done and the decision also has an issue: an issue or a line in the summary asks nobody. Do the preparation first, then make it a click: every choice in "options", with the one you "recommended". Put several independent decisions in one list with "multiple": true. Finish what the skill and the repository's rules already allow without asking, and ask only about the rest.`,
     ...((input.agentApi ?? "mcp") === "none"
       ? []
       : [`- Before you ask, run \`${bin} jobs list --waiting --json\` and look for an open question with the same cause. If there is one and nothing has changed, don't ask again: finish as "nothing_to_do" (or "partial") and name the open job. A new blocker is a new question.`]),

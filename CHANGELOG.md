@@ -5,7 +5,7 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 ## Unreleased
 
 - Claude Code jobs no longer lose the work of background agents. Claude Code stopped them ten minutes after the main agent's last turn and the job counted as done. The run now waits for them, up to the job's timeout.
-- Agent jobs are told when they will be stopped, to wait for background work before they report, to write their response early, to look for an open question before asking the same one again, to give `needs_human` options a person can click, and to open an issue for a problem they leave behind.
+- Agent jobs are told when they will be stopped, to wait for background work before they report, to write their response early, to look for an open question before asking the same one again, to finish as `needs_human`, with options a person can click, when a decision is left open, and to open an issue for a problem they leave behind.
 - On a nearly full disk, Claude Code and Codex jobs stay queued for up to an hour, without holding a slot, and start when 20 GiB is free again. Before, they failed at once. Shell jobs still run, so cleanup can free the space.
 - `skillhook service install`, `restart` and `uninstall` (and the MCP `service` tool) no longer replace or stop a service that serves another home directory: they refuse and name that home. `service install --force` replaces it. `service status`, `doctor` and `health` say which home the installed service serves, and `update --install` leaves another home's service to restart itself.
 - `skillhook skills list` no longer says "No skills in …" under a list of skills, and shows that hint when there are none.

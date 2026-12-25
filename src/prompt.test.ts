@@ -41,7 +41,7 @@ describe("unattended-run rules", () => {
 
   it("asks for one decision with options, and for an owner for every problem left open", () => {
     const { guardrails } = buildPrompt(input("Go.", {}));
-    expect(guardrails).toContain('set "multiple": true when the choices are independent');
+    expect(guardrails).toContain('with "multiple": true');
     expect(guardrails).toContain("give every problem you found and did not fix an owner");
   });
 });
