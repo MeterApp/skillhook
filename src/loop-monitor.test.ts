@@ -17,6 +17,25 @@ describe("LoopMonitor", () => {
     now += STALL_WINDOW_MS + 1;
     expect(monitor.summary().count).toBe(0);
   });
+
+  it("gives each stall the CPU time of its own interval, so waiting and computing can be told apart", () => {
+    let now = Date.parse("2026-12-25T12:30:00Z");
+    let cpu = 40_000;
+    const seen: Array<[number, number]> = [];
+    const monitor = new LoopMonitor({ now: () => now, cpuMs: () => cpu, onStall: (s) => seen.push([s.ms, s.cpu_ms]) });
+    monitor.start();
+    monitor.stop();
+    now += 500 + 60_000;
+    cpu += 120;
+    monitor.tick();
+    now += 500;
+    cpu += 300;
+    monitor.tick();
+    now += 500 + 5_000;
+    cpu += 5_200;
+    monitor.tick();
+    expect(seen).toEqual([[60_000, 120], [5_000, 5_200]]);
+  });
 });
 
 describe("responsivenessCheck", () => {
