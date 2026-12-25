@@ -22,8 +22,8 @@ describe("renderTemplate", () => {
 
 describe("unattended-run rules", () => {
   it("says that background work ends with the run, and the limit when it is known", () => {
-    expect(buildPrompt(input("Go.", {})).guardrails).toContain("- This process ends when you end your turn. Background agents");
-    expect(buildPrompt({ ...input("Go.", {}), timeoutSeconds: 900 }).guardrails).toContain("ends when you end your turn, and it is stopped after 15 minutes. Background agents");
+    expect(buildPrompt(input("Go.", {})).guardrails).toContain(`- A reply that says work is "still running" is not a result`);
+    expect(buildPrompt({ ...input("Go.", {}), timeoutSeconds: 900 }).guardrails).toContain("- This run is stopped after 15 minutes, with everything it started in the background. A reply");
   });
 
   it("asks for an early response file, except where the answer itself is the response", () => {

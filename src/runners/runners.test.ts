@@ -41,6 +41,8 @@ describe("claude runner", () => {
     expect(inv.args.join(" ")).toContain("--add-dir /skills/demo --add-dir /jobs/j1 --add-dir /extra");
     expect(inv.args.join(" ")).toContain("--allowedTools Read,Bash(git:*),Edit");
     expect(inv.args.join(" ")).toContain("--max-budget-usd 2.5");
+    // Without this, background agents are stopped ten minutes after the main agent's last turn.
+    expect(inv.env).toEqual({ PATH: "/bin", CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0" });
     expect(inv.args[inv.args.indexOf("--append-system-prompt") + 1]).toBe("GUARD");
     expect(inv.stdin).toBe("PROMPT");
     expect(inv.cwd).toBe("/work");

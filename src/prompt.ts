@@ -129,12 +129,11 @@ function describeResume(input: PromptInput): string[] {
   ];
 }
 
-/** What an unattended process loses when it ends or is stopped: background work, and any result it has not written down. */
+/** An unattended run has a deadline, and nobody reads a reply that promises results later. */
 function describeLifetime(input: PromptInput): string[] {
   const structured = input.skill.config.response?.mode === "structured";
-  const limit = input.timeoutSeconds ? `, and it is stopped after ${Math.max(1, Math.round(input.timeoutSeconds / 60))} minutes` : "";
   return [
-    `- This process ends when you end your turn${limit}. Background agents and background commands die with it, and nothing brings you their results later: wait for them inside this turn, and never finish with work "still running".`,
+    `- ${input.timeoutSeconds ? `This run is stopped after ${Math.max(1, Math.round(input.timeoutSeconds / 60))} minutes, with everything it started in the background. ` : ""}A reply that says work is "still running" is not a result: wait for your background agents and commands, then report what they found.`,
     `- ${structured ? "" : "Write the response file as soon as there is something to report, and again at the end, so that a stopped run still leaves a result. "}Don't sit out a slow check, merge or deploy: leave the last fifth of the time unused, and finish as "partial" with the link and what to check next.`,
   ];
 }
