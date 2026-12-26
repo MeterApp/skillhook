@@ -117,6 +117,8 @@ export class FakeCloud {
   /** How those requests are answered: as assigned, a 500, or `404` for every skill (a cloud that assigns nothing and knows no route). */
   assignedMode: "ok" | "500" | "hang" = "ok";
   private readonly commands: Command[] = [];
+  /** Handed out, but not confirmed by the machine yet: an aborted request loses its answer, so these are handed out again. */
+  private handedOut: Command[] = [];
   private readonly ingress: IngressItem[] = [];
   private readonly waiters: { predicate: () => boolean; resolve: () => void }[] = [];
   private server!: Server;
@@ -313,7 +315,10 @@ export class FakeCloud {
         default:
           break;
       }
-      const commands = this.commands.splice(0, 50);
+      const confirmed = new Set([...request.ack.commands_received, ...this.results.map((r) => r.command_id)]);
+      const again = this.handedOut.filter((c) => !confirmed.has(c.id));
+      const commands = [...again, ...this.commands.splice(0, 50 - again.length)];
+      this.handedOut = commands;
       const ingress = this.ingress.splice(0, 20);
       const lastSeq = request.events.reduce((max, e) => Math.max(max, e.seq ?? 0), 0);
       const body = {

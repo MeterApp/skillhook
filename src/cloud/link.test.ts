@@ -774,6 +774,27 @@ describe("CloudLink", () => {
     await fake.waitFor(() => fake.requests.some((r) => r.events.some((e) => e.type === "job.updated" && (e.data as { job: { id: string; closed?: { reason?: string } }; fields: string[] }).job.closed?.reason === "The error stopped by itself." && (e.data as { fields: string[] }).fields.includes("closed"))));
   });
 
+  it("still runs a command whose answer it dropped to report a local event", async () => {
+    let drop = true;
+    const { fake, link, store } = await setup({
+      control: true,
+      cloud: { mode: "control" },
+      // The cloud handed the command out, then the machine gave the request up: what wake() does to an idle request.
+      fetchImpl: async (input, init) => {
+        const response = await fetch(input, init);
+        if (!drop || !(await response.clone().text()).includes('"dropped-once"')) return response;
+        drop = false;
+        throw new DOMException("woken up", "AbortError");
+      },
+    });
+    link.start();
+    await waitUntil(() => link.status().state === "connected");
+    const { "dropped-once": result } = await runCommands(fake, [cmd("dropped-once", "skill.run", { name: "hello", payload: {} })]);
+    expect(drop).toBe(false);
+    expect(result).toMatchObject({ ok: true, result: { accepted: true } });
+    expect(store.list({ skill: "hello" })).toHaveLength(1);
+  });
+
   it("acts on the machine in control mode: runs, tests, replays, answers, patches config within bounds, restarts after the answer", async () => {
     const { fake, link, store, paths, config, restarts, registry } = await setup({ control: true, cloud: { mode: "control" } });
     link.start();
