@@ -175,5 +175,7 @@ describe("exclusive working directory configuration", () => {
     expect(parseSkillDocument(doc("  serialize_cwd: false"), "/tmp/s").config.serialize_cwd).toBe(false);
     expect(parseSkillDocument(doc("  concurrency: 4"), "/tmp/s").config.serialize_cwd).toBeUndefined();
     expect(() => parseSkillDocument(doc("  serialize_cwd: yes"), "/tmp/s")).toThrow(/serialize_cwd/);
+    expect(parseSkillDocument(doc("  priority: high"), "/tmp/s").config.priority).toBe("high");
+    expect(() => parseSkillDocument(doc("  priority: urgent"), "/tmp/s")).toThrow(/priority/);
   });
 });

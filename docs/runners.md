@@ -277,7 +277,7 @@ A `skillhook serve` started from inside an interactive Claude Code session does 
 
 - Processes are spawned detached in their own process group. On timeout (`timeout_seconds`), cancel (`POST /jobs/<id>/cancel`, `skillhook jobs cancel`, MCP `cancel_job`) or server shutdown, the whole group gets `SIGTERM`, then `SIGKILL` 10 seconds later.
 - Resulting statuses: `timed_out` (error `timed out after Ns`), `cancelled`, `interrupted` (server shut down or restarted while running; a queued job survives a restart and is re-queued). A `failed` or `timed_out` job also says why in `failure.kind` ([Failure kinds](#failure-kinds)).
-- The queue is FIFO with a global cap of `concurrency` (default 2) running jobs and one job per skill at a time unless the skill sets `concurrency`. A job whose skill is at its limit is skipped in favour of the next eligible job.
+- The queue starts skills with `priority: high` first and is otherwise FIFO, with a global cap of `concurrency` (default 2) running jobs and one job per skill at a time unless the skill sets `concurrency`. A job whose skill is at its limit is skipped in favour of the next eligible job.
 - The `session_id`/`resume_command` are stored as soon as they appear, so an interrupted Claude or Codex run can be picked up with `skillhook jobs resume <id>`, and a person's answer can continue it as a new job (`skillhook jobs answer`).
 - The timeout clock stops while the agent waits for a person (`job_ask_human` / `skillhook job ask`) and restarts with the remaining time on the answer, or by itself thirty seconds after the question's `wait_until` when no answer came. A waiting job keeps its concurrency slot.
 

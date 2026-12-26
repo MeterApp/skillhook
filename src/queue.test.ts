@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { AGENT_DISK_MINIMUM, assertJobDisk, hasAgentDisk } from "./disk.js";
 import { capacityTarget } from "./capacity.js";
 import { describe, expect, it, vi } from "vitest";
@@ -6,12 +7,12 @@ import { loadConfig } from "./config.js";
 import { loadSecrets } from "./env.js";
 import { JobStore } from "./jobs.js";
 import { silentLogger } from "./logger.js";
-import { createAdhocJob } from "./manual.js";
+import { createAdhocJob, createManualJob } from "./manual.js";
 import { JobQueue } from "./queue.js";
 import { ReadinessCache, type RunnerReadiness } from "./readiness.js";
 import { SkillRegistry } from "./registry.js";
 import { SkillError } from "./skills.js";
-import { FAKE_CLAUDE, HUNG_CLAUDE, tempHome, writeConfigFile } from "./test-support/helpers.js";
+import { FAKE_CLAUDE, HUNG_CLAUDE, tempHome, writeConfigFile, writeSkill } from "./test-support/helpers.js";
 
 const SHELL_SKILL = '---\nname: adhoc-shell\ndescription: Ad-hoc shell skill.\nskillhook:\n  runner: shell\n  shell:\n    command: ["sh", "-c", "echo adhoc-ran; cat"]\n---\nBody\n';
 
@@ -141,6 +142,55 @@ describe("capacity-aware dispatch", () => {
       // The second caller gave up, so its job waits for a slot like any other.
       expect(started).toHaveLength(3);
       expect(queue.stats()).toMatchObject({ running: 2, queued: 3 });
+    } finally {
+      const stopped = queue.shutdown();
+      for (const finish of release.values()) finish();
+      await stopped;
+    }
+  });
+
+  it("starts priority: high skills before older jobs, and one at a time when every slot is taken", async () => {
+    const paths = tempHome("skillhook-priority-");
+    writeConfigFile(paths, { concurrency: 1, runners: { claude: { command: FAKE_CLAUDE } } });
+    for (const [name, extra] of [["lane-a", ""], ["lane-b", ""], ["mail-a", "  priority: high\n"], ["mail-b", "  priority: high\n"]] as const) {
+      writeSkill(paths, name, `description: Agent.\nskillhook:\n  runner: claude\n${extra}`, "Body");
+    }
+    const config = loadConfig(paths);
+    const store = new JobStore(paths.jobsDir, { maxJobs: 100, dedupeWindowSeconds: 60 });
+    const registry = new SkillRegistry(paths.skillsDir);
+    const started: string[] = [];
+    const release = new Map<string, () => void>();
+    const queue = new JobQueue({
+      store, config, registry, secrets: () => ({}), logger: silentLogger,
+      readiness: new ReadinessCache({ config: () => config, env: () => ({}), check: async (runner) => ({ runner, found: true, authenticated: true, ready: true, detail: "ready", checked_at: "2026-12-26T00:00:00Z" }) }),
+      diskRoom: () => true,
+      diskCheck: async (_jobs, cwd) => new Promise<void>((resolve) => { const name = path.basename(cwd); started.push(name); release.set(name, resolve); }),
+    });
+    const add = (name: string) => {
+      const job = createManualJob({ config, store }, { skill: registry.get(name)!, trigger: "api", payload: {} });
+      queue.enqueue(job);
+      return job;
+    };
+    const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 50));
+    try {
+      add("lane-a");
+      await vi.waitFor(() => expect(started).toEqual(["lane-a"]));
+      add("lane-b");
+      const mail = add("mail-a");
+      add("mail-b");
+      await vi.waitFor(() => expect(started).toEqual(["lane-a", "mail-a"]));
+      await settle();
+      // One in the lane: the second high job waits, and lane-b never borrows it.
+      expect(queue.stats()).toMatchObject({ running: 2, queued: 2 });
+      release.get("mail-a")!();
+      expect((await queue.waitFor(mail.id, 5000))?.status).toBe("succeeded");
+      await vi.waitFor(() => expect(started).toEqual(["lane-a", "mail-a", "mail-b"]));
+      release.get("lane-a")!();
+      await settle();
+      // mail-b still fills the only slot, so the older normal job keeps waiting.
+      expect(started).toHaveLength(3);
+      release.get("mail-b")!();
+      await vi.waitFor(() => expect(started).toEqual(["lane-a", "mail-a", "mail-b", "lane-b"]));
     } finally {
       const stopped = queue.shutdown();
       for (const finish of release.values()) finish();

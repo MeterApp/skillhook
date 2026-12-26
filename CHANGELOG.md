@@ -4,6 +4,7 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- New skill setting `priority: high`: jobs of that skill start before everything else in the queue, and one at a time starts even when every slot is taken. Use it for work a person waits on, such as customer email, on a machine whose long agent runs can hold the queue for hours.
 - Short jobs no longer wait behind a queue full of long agent runs. When every slot is taken, one `shell` job at a time still starts, also at the full `concurrency` and not only under a reduced limit, and so does one job whose caller holds its request open with `?wait=`. Before, eight agent runs could hold webhook relays, health checks and a 20-second answer to CI for an hour.
 
 ## 0.31.3 (2026-12-26)

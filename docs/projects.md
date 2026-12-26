@@ -150,7 +150,7 @@ Exactly one of these says what runs:
 | `skill` | `@name` or path | A skill declared under [`skills:`](#the-repositorys-skills-skills) as `"@name"`, or a directory containing a `SKILL.md` (or the path of the file), relative to the repository. The SKILL.md's frontmatter, body, `allowed-tools` and reference files are used exactly as for a skill in `~/.skillhook/skills`. |
 | `prompt` | string | The body of an agent run, with the same `{{placeholders}}` as a SKILL.md body (`{{payload.x}}`, `{{job_dir}}`, …). |
 
-Everything else is the [`skillhook:` block](skills.md#the-skillhook-block) of a SKILL.md, key for key: `description`, `runner`, `model`, `effort`, `cwd`, `timeout_seconds`, `auth`, `when`, `env`, `concurrency`, `dedupe`, `claude`, `codex`, `shell`, `enabled`, `schedule`, `webhook`. Two defaults differ from a skill directory:
+Everything else is the [`skillhook:` block](skills.md#the-skillhook-block) of a SKILL.md, key for key: `description`, `runner`, `model`, `effort`, `cwd`, `timeout_seconds`, `auth`, `when`, `env`, `concurrency`, `priority`, `dedupe`, `claude`, `codex`, `shell`, `enabled`, `schedule`, `webhook`. Two defaults differ from a skill directory:
 
 - `cwd` defaults to the repository (the directory containing `skillhook.yaml`), not the skill directory. A relative `cwd` is resolved against the repository; `~` and absolute paths work as usual. `defaults.cwd` from `skillhook.json` does not apply to hooks.
 - The default secret variable is derived from the **hook** name: `SKILLHOOK_SECRET_<HOOK>`.
