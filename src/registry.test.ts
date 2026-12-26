@@ -70,6 +70,42 @@ describe("SkillRegistry", () => {
     expect(registry.list().projects).toEqual([]);
   });
 
+  it("keeps serving the last good hooks while a skillhook.yaml does not load, and takes the fix", () => {
+    const paths = tempHome();
+    const good = "hooks:\n  a:\n    run: echo one\n  sync:\n    run: git pull --ff-only\n";
+    const repo = makeProject(paths.home, "repo", good);
+    const file = path.join(repo, "skillhook.yaml");
+    const registry = new SkillRegistry(paths.skillsDir, { projects: () => [repo] });
+    const seen: string[] = [];
+    registry.list();
+    registry.onChange((change) => seen.push(`${change.action}:${change.name}`));
+    // Two merges that each passed alone: one drops the anchor, the other still uses it.
+    writeFileSync(file, "hooks:\n  a:\n    run: echo two\n    env: *gone\n");
+    touchLater(file, 5);
+    expect(registry.get("a")?.config.shell).toEqual({ command: "echo one" });
+    const broken = registry.list();
+    expect(broken.skills.map((s) => s.name)).toEqual(["a", "sync"]);
+    expect(broken.errors).toEqual([expect.objectContaining({ name: "repo", error: expect.stringMatching(/Unresolved alias[\s\S]*Still serving the 2 hook\(s\) of the last version that loaded/) })]);
+    expect(broken.projects[0]).toMatchObject({ last_good: true, error: expect.stringContaining("Unresolved alias") });
+    // A job that reloads its project first gets them too, and so does a second bad version.
+    expect(registry.get("a", { reloadProject: repo })?.config.shell).toEqual({ command: "echo one" });
+    writeFileSync(file, "hooks: [\n");
+    touchLater(file, 10);
+    expect(registry.get("sync")?.name).toBe("sync");
+    expect(seen).toEqual([]);
+    writeFileSync(file, "hooks:\n  a:\n    run: echo three\n");
+    touchLater(file, 15);
+    expect(registry.get("a")?.config.shell).toEqual({ command: "echo three" });
+    expect(registry.get("sync")).toBeUndefined();
+    expect(registry.list().errors).toEqual([]);
+    // Removing the file is a decision, not a mistake; and a file that never loaded has nothing to fall back on.
+    rmSync(file);
+    expect(registry.get("a")).toBeUndefined();
+    writeFileSync(file, "hooks: [\n");
+    expect(registry.get("a")).toBeUndefined();
+    expect(registry.list().skills).toEqual([]);
+  });
+
   it("throws for a hook whose definition exists but is broken, like an invalid SKILL.md", () => {
     const paths = tempHome();
     const repo = makeProject(paths.home, "repo", "hooks:\n  broken:\n    skill: skills/broken\n  fine:\n    run: ls\n");

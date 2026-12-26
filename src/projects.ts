@@ -104,8 +104,12 @@ export interface ProjectSkill {
 }
 
 export interface LoadedProject extends ProjectRef {
-  /** Set when the file is missing or invalid as a whole; `hooks` is then empty. */
+  /** Set when the file is missing or invalid as a whole; `hooks` is then empty, or what `last_good` says. */
   error?: string;
+  /** Set when the file is there but does not load (a syntax error, an unknown key). The registry then keeps serving the hooks it last loaded. */
+  invalid?: boolean;
+  /** Set by the registry when `hooks` and `skills` are those of the last version that loaded, because the file as it is now does not. */
+  last_good?: boolean;
   /** Hooks that compiled, as routable skills. */
   hooks: Skill[];
   /** Hooks that did not compile (bad name, missing SKILL.md, …); the name is not routable. A declared skill that does not load is listed as `@<name>`. */
@@ -165,6 +169,7 @@ export function loadProject(entry: string, base = process.cwd()): LoadedProject 
     parsed = parseProjectFile(text, ref.file);
   } catch (error) {
     project.error = (error as Error).message;
+    project.invalid = true;
     return project;
   }
   // The declared skills first: every one is checked (it exists, it parses, its name is the key), whether a hook uses it or not.

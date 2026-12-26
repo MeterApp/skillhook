@@ -4,6 +4,7 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- A mistake in a repository's `skillhook.yaml` no longer stops all of its hooks. The running server keeps serving the last version that loaded and reports the error until the file is fixed. Before, every webhook of that repository got `404 unknown_skill`, including the one that pulls the fix.
 - A busy server now gets to restart onto an installed update. The automatic restart waited 30 seconds for running jobs, every 15 minutes, so a machine whose jobs all run for minutes stayed on the old version. After an hour, and then every two hours, it now holds new jobs for up to ten minutes. Running jobs are never stopped for it.
 - The cloud link no longer reports `machine_disabled` when a firewall or proxy in front of Skillhook Cloud refuses a request with `403`. It reports `network`, retries with its usual backoff and does not count each attempt as a new session (`link.started`).
 - The `server was blocked` log line has `cpu_ms`, the CPU time skillhook used during the stall. Far below `ms`, the server was waiting for the machine; near it, skillhook was computing.
