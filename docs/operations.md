@@ -235,7 +235,7 @@ Once the cause is fixed (a secret pasted, a filter corrected, a skill installed)
 | `defaults.effort` | unset | Effort for skills that do not set one. |
 | `defaults.timeout_seconds` | `900` | Timeout for skills that do not set one. |
 | `defaults.cwd` | unset | Working directory for skills that do not set one (else the skill directory). |
-| `concurrency` | `2` | Maximum jobs running at once across all skills, apart from two short lanes. See [host capacity](#host-capacity). |
+| `concurrency` | `2` | Maximum jobs running at once across all skills, apart from three short lanes. See [host capacity](#host-capacity). |
 | `concurrency_mode` | `"adaptive"` | While serving, reduce new job starts when the host is busy. Use `"fixed"` for a constant limit. See [host capacity](#host-capacity). |
 | `resource_tracing` | `"processes"` | Sample each job on macOS and Linux. Use `"directory"` to measure disk changes too or `"off"` to disable for new jobs. Set locally. |
 | `resource_worktrees` | unset | Optional map from a short, public label to a local directory containing worktrees. Requires directory tracing. |
@@ -327,11 +327,12 @@ late event-loop timer. Missing readings are ignored. The strongest constraint se
 
 Fractions round up. A reduction never interrupts a running job. New work stays queued until there
 is room. The daemon adds back at most one slot every 15 seconds and wakes queued work as slots
-return. When every slot is taken, two short lanes stay open beyond the limit and beyond
+return. When every slot is taken, three short lanes stay open beyond the limit and beyond
 `concurrency`, one job in each. One takes a `shell` job, so relays and host guards keep running
 behind long agent jobs; if that job falls back to an agent runner, it waits until the agent fits.
-The other takes a job whose caller holds its request open (`?wait=`), because a late answer is of
-no use to that caller. So up to `concurrency` + 2 jobs can run. Per-skill concurrency, workspace locks and restart drains still apply. Background account
+One takes an agent job of a skill with [`priority: high`](skills.md#the-skillhook-block).
+The last takes a job whose caller holds its request open (`?wait=`), because a late answer is of
+no use to that caller. So up to `concurrency` + 3 jobs can run. Per-skill concurrency, workspace locks and restart drains still apply. Background account
 and health sweeps also limit their parallel CLI probes while the job limit is reduced.
 
 Check `skillhook health --json` for the **job capacity** row, or read `queue.capacity` on the local
@@ -569,7 +570,7 @@ Fallback runners also accept targets such as `{ runner: codex, model: gpt-6.1-so
 
 ### Recovery queue fairness and shared working directories
 
-The server alternates eligible fresh work and replays when both are waiting,
+Skills with `priority: high` go first. Within each priority, the server alternates eligible fresh work and replays when both are waiting,
 keeping FIFO within each class. One replay may precede a fresh arrival, but a
 recovery batch cannot monopolize subsequent slots; a continuous fresh stream
 cannot starve replays. Running jobs are never preempted. Skill concurrency,

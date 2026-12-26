@@ -127,6 +127,9 @@ function modelFor(target: RunnerTarget, policy: { task?: boolean }, skill: Skill
   return policy.task ? { model: skill.config.model } : {};
 }
 
+/** The short lanes past the limit, one job each: `shell` jobs, `priority: high` skills, and jobs whose caller holds its request open. */
+type Lane = "shell" | "priority" | "awaited";
+
 interface Running {
   job: JobRecord;
   trace?: JobTrace;
@@ -138,8 +141,8 @@ interface Running {
   timedOut: boolean;
   /** Admitted past the limit. A shell job admitted this way waits for room before it may become an agent run. */
   pastLimit?: boolean;
-  /** The one agent job admitted past the limit because a caller holds its request open for the answer. */
-  awaited?: boolean;
+  /** The short lane that admitted it past the limit. */
+  lane?: Lane;
   /** Bytes of `progress.jsonl` already turned into record updates and events. */
   progressOffset: number;
   /** The timeout clock, once the process runs: paused while the agent waits for a person. */
@@ -159,7 +162,7 @@ const PROGRESS_POLL_MS = 1000;
 const WAIT_GRACE_MS = 30_000;
 
 /**
- * In-memory queue with FIFO within fresh/replay classes, bounded fairness, a global concurrency cap and one-at-a-time per skill by default. Jobs are
+ * In-memory queue with `priority: high` skills first, FIFO within fresh/replay classes, bounded fairness, a global concurrency cap and one-at-a-time per skill by default. Jobs are
  * persisted before they are enqueued, so a crash loses nothing but the running processes.
  */
 export class JobQueue extends EventEmitter {
@@ -203,16 +206,21 @@ export class JobQueue extends EventEmitter {
     return concurrency_mode === "adaptive" && this.capacity ? Math.min(concurrency, this.capacity.limit) : concurrency;
   }
 
-  /** Which queued jobs may start now; undefined when none may. Long agent runs can fill every slot for an hour, so past
-   * the limit two short lanes stay open, one job each: a shell job (relays, host guards), and a job whose caller holds
-   * its request open, because that answer is worth nothing an hour later. */
-  private get opening(): ((job: JobRecord) => boolean) | undefined {
-    if (this.running.size < this.limit) return () => true;
+  /** How a queued job may start now: in a free slot, in a short lane, or not at all (undefined). Long agent runs can
+   * fill every slot for an hour, so past the limit three lanes stay open, one job each: a shell job (relays, host
+   * guards), a job of a `priority: high` skill, and a job whose caller holds its request open, because that answer is
+   * worth nothing an hour later. */
+  private opening(): (job: JobRecord, high: boolean) => "slot" | Lane | undefined {
+    if (this.running.size < this.limit) return () => "slot";
     const running = [...this.running.values()];
-    const shell = !running.some(({ job, pastLimit, awaited }) => job.runner === "shell" || (pastLimit && !awaited));
-    const awaited = this.callers.size > 0 && !running.some((r) => r.awaited);
-    if (!shell && !awaited) return undefined;
-    return (job) => (job.runner === "shell" ? shell : awaited && this.callers.has(job.id));
+    const shell = !running.some(({ job, pastLimit, lane }) => job.runner === "shell" || (pastLimit && lane === "shell"));
+    const priority = !running.some((r) => r.lane === "priority");
+    const awaited = this.callers.size > 0 && !running.some((r) => r.lane === "awaited");
+    return (job, high) => {
+      if (job.runner === "shell") return shell ? "shell" : undefined;
+      if (high && priority) return "priority";
+      return awaited && this.callers.has(job.id) ? "awaited" : undefined;
+    };
   }
 
   /** A reduction changes only future starts. Increasing capacity must wake queued work even without a new delivery. */
@@ -222,7 +230,7 @@ export class JobQueue extends EventEmitter {
     if (previous?.limit === capacity.limit && previous.mode === capacity.mode && previous.ceiling === capacity.ceiling) return;
     this.deps.logger.info("job capacity changed", { ...capacity, running: this.running.size, queued: this.queued.length });
     this.events.emit("server.capacity", { capacity, previous: previous?.limit });
-    if (this.queued.length && this.opening) this.scheduleDispatch();
+    if (this.queued.length) this.scheduleDispatch();
   }
 
   stats(): { running: number; queued: number; running_ids: string[]; capacity?: CapacitySnapshot } {
@@ -386,8 +394,8 @@ export class JobQueue extends EventEmitter {
   }
 
   private tick(): void {
-    const opening = this.opening;
-    if (this.stopping || this.dispatchPaused || !opening) return;
+    if (this.stopping || this.dispatchPaused || !this.queued.length) return;
+    const opening = this.opening();
     // Resolve each skill at most once per turn. A saturated skill needs no
     // workspace filesystem checks, even if many of its webhooks are queued.
     const skills = new Map<string, Skill | undefined>();
@@ -395,15 +403,23 @@ export class JobQueue extends EventEmitter {
     const running = [...this.running.values()];
     const counts = new Map<string, number>();
     for (const { job } of running) counts.set(job.skill, (counts.get(job.skill) ?? 0) + 1);
-    for (const replay of [!this.lastStartedWasReplay, this.lastStartedWasReplay]) {
+    const skillOf = (job: JobRecord): Skill | undefined => {
+      if (!skills.has(job.skill)) {
+        try { skills.set(job.skill, this.deps.registry.get(job.skill)); }
+        catch { skills.set(job.skill, undefined); }
+      }
+      return skills.get(job.skill);
+    };
+    // An ad-hoc run never borrows the priority of an installed skill with the same name.
+    const isHigh = (job: JobRecord): boolean => !job.adhoc && skillOf(job)?.config.priority === "high";
+    // `priority: high` first; within each priority, fresh work and replays alternate.
+    const turns = [true, false].flatMap((high) => [!this.lastStartedWasReplay, this.lastStartedWasReplay].map((replay) => ({ high, replay })));
+    for (const { high, replay } of turns) {
       for (const [index, job] of this.queued.entries()) {
-        if ((job.trigger === "replay") !== replay) continue;
-        if (!opening(job)) continue;
-        if (!skills.has(job.skill)) {
-          try { skills.set(job.skill, this.deps.registry.get(job.skill)); }
-          catch { skills.set(job.skill, undefined); }
-        }
-        const skill = skills.get(job.skill);
+        if ((job.trigger === "replay") !== replay || isHigh(job) !== high) continue;
+        const lane = opening(job, high);
+        if (!lane) continue;
+        const skill = skillOf(job);
         const limit = skill?.config.concurrency ?? 1;
         if ((counts.get(job.skill) ?? 0) >= limit) continue;
         const key = job.adhoc ? job.id : JSON.stringify([job.skill, job.cwd]);
@@ -413,7 +429,7 @@ export class JobQueue extends EventEmitter {
         if (job.runner !== "shell" && this.waitsForDisk(job, workspace?.cwd ?? job.cwd)) continue;
         this.queued.splice(index, 1);
         this.lastStartedWasReplay = replay;
-        void this.execute(job, workspace);
+        void this.execute(job, workspace, lane === "slot" ? undefined : lane);
         if (this.queued.length) this.scheduleDispatch();
         return;
       }
@@ -756,16 +772,15 @@ export class JobQueue extends EventEmitter {
 
   /** A shell job admitted past the limit that now runs an agent (a fallback, a new definition) first waits until it fits. */
   private async roomForAgent(running: Running): Promise<void> {
-    if (!running.pastLimit || running.awaited || running.job.runner === "shell") return;
+    if (!running.pastLimit || running.lane !== "shell" || running.job.runner === "shell") return;
     while (this.running.size > this.limit && !running.cancelled && !this.stopping) await this.backoff(running, 1000);
     running.pastLimit = false;
-    if (this.queued.length && this.opening) this.scheduleDispatch();
+    if (this.queued.length) this.scheduleDispatch();
   }
 
-  private async execute(job: JobRecord, workspace?: Running["workspace"]): Promise<void> {
+  private async execute(job: JobRecord, workspace?: Running["workspace"], lane?: Lane): Promise<void> {
     const { store, config, registry, logger } = this.deps;
-    const pastLimit = this.running.size >= this.limit;
-    const running: Running = { job: workspace ? { ...job, cwd: workspace.cwd } : job, workspace, cancelled: false, timedOut: false, progressOffset: 0, pastLimit, awaited: pastLimit && job.runner !== "shell" };
+    const running: Running = { job: workspace ? { ...job, cwd: workspace.cwd } : job, workspace, cancelled: false, timedOut: false, progressOffset: 0, pastLimit: lane !== undefined, lane };
     this.running.set(job.id, running);
     this.ensureWatcher();
 
