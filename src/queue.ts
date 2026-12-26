@@ -136,8 +136,10 @@ interface Running {
   child?: ChildProcess;
   cancelled: boolean;
   timedOut: boolean;
-  /** Admitted as the one shell job past a reduced limit: it waits for room before it may become an agent run. */
+  /** Admitted past the limit. A shell job admitted this way waits for room before it may become an agent run. */
   pastLimit?: boolean;
+  /** The one agent job admitted past the limit because a caller holds its request open for the answer. */
+  awaited?: boolean;
   /** Bytes of `progress.jsonl` already turned into record updates and events. */
   progressOffset: number;
   /** The timeout clock, once the process runs: paused while the agent waits for a person. */
@@ -172,6 +174,8 @@ export class JobQueue extends EventEmitter {
   private dispatchPaused = false;
   private capacity?: CapacitySnapshot;
   private dispatchScheduled = false;
+  /** Queued or running jobs whose caller waits for the answer (`?wait=`), with how many callers do. */
+  private callers = new Map<string, number>();
   /** Since when each queued agent job waits for free disk (by job id). */
   private diskWaits = new Map<string, number>();
   private diskTimer?: NodeJS.Timeout;
@@ -199,13 +203,16 @@ export class JobQueue extends EventEmitter {
     return concurrency_mode === "adaptive" && this.capacity ? Math.min(concurrency, this.capacity.limit) : concurrency;
   }
 
-  /** What may start now. While the host's load holds the limit under the configured concurrency, long agent runs can
-   * fill every slot for an hour; one shell job at a time still starts, so relays and host guards keep running. */
-  private get opening(): "any" | "shell" | undefined {
-    const { size } = this.running;
-    if (size < this.limit) return "any";
-    if (size >= this.deps.config.concurrency) return undefined;
-    return [...this.running.values()].some(({ job, pastLimit }) => pastLimit || job.runner === "shell") ? undefined : "shell";
+  /** Which queued jobs may start now; undefined when none may. Long agent runs can fill every slot for an hour, so past
+   * the limit two short lanes stay open, one job each: a shell job (relays, host guards), and a job whose caller holds
+   * its request open, because that answer is worth nothing an hour later. */
+  private get opening(): ((job: JobRecord) => boolean) | undefined {
+    if (this.running.size < this.limit) return () => true;
+    const running = [...this.running.values()];
+    const shell = !running.some(({ job, pastLimit, awaited }) => job.runner === "shell" || (pastLimit && !awaited));
+    const awaited = this.callers.size > 0 && !running.some((r) => r.awaited);
+    if (!shell && !awaited) return undefined;
+    return (job) => (job.runner === "shell" ? shell : awaited && this.callers.has(job.id));
   }
 
   /** A reduction changes only future starts. Increasing capacity must wake queued work even without a new delivery. */
@@ -266,6 +273,19 @@ export class JobQueue extends EventEmitter {
     setTimeout(() => killTree(running.child, "SIGKILL"), KILL_GRACE_MS).unref();
     this.events.emit("job.cancelled", { job: running.job, state: "running" });
     return true;
+  }
+
+  /** `waitFor` for a caller that holds its request open: until it gives up, the job may start past a full queue. */
+  async answerFor(id: string, timeoutMs: number): Promise<JobRecord | undefined> {
+    this.callers.set(id, (this.callers.get(id) ?? 0) + 1);
+    if (this.queued.length) this.scheduleDispatch();
+    try {
+      return await this.waitFor(id, timeoutMs);
+    } finally {
+      const left = (this.callers.get(id) ?? 1) - 1;
+      if (left > 0) this.callers.set(id, left);
+      else this.callers.delete(id);
+    }
   }
 
   /** Resolves with the final record, or the current one when the timeout elapses first. */
@@ -378,7 +398,7 @@ export class JobQueue extends EventEmitter {
     for (const replay of [!this.lastStartedWasReplay, this.lastStartedWasReplay]) {
       for (const [index, job] of this.queued.entries()) {
         if ((job.trigger === "replay") !== replay) continue;
-        if (opening === "shell" && job.runner !== "shell") continue;
+        if (!opening(job)) continue;
         if (!skills.has(job.skill)) {
           try { skills.set(job.skill, this.deps.registry.get(job.skill)); }
           catch { skills.set(job.skill, undefined); }
@@ -394,7 +414,7 @@ export class JobQueue extends EventEmitter {
         this.queued.splice(index, 1);
         this.lastStartedWasReplay = replay;
         void this.execute(job, workspace);
-        if (this.queued.length && this.opening) this.scheduleDispatch();
+        if (this.queued.length) this.scheduleDispatch();
         return;
       }
     }
@@ -736,7 +756,7 @@ export class JobQueue extends EventEmitter {
 
   /** A shell job admitted past the limit that now runs an agent (a fallback, a new definition) first waits until it fits. */
   private async roomForAgent(running: Running): Promise<void> {
-    if (!running.pastLimit || running.job.runner === "shell") return;
+    if (!running.pastLimit || running.awaited || running.job.runner === "shell") return;
     while (this.running.size > this.limit && !running.cancelled && !this.stopping) await this.backoff(running, 1000);
     running.pastLimit = false;
     if (this.queued.length && this.opening) this.scheduleDispatch();
@@ -744,7 +764,8 @@ export class JobQueue extends EventEmitter {
 
   private async execute(job: JobRecord, workspace?: Running["workspace"]): Promise<void> {
     const { store, config, registry, logger } = this.deps;
-    const running: Running = { job: workspace ? { ...job, cwd: workspace.cwd } : job, workspace, cancelled: false, timedOut: false, progressOffset: 0, pastLimit: this.running.size >= this.limit };
+    const pastLimit = this.running.size >= this.limit;
+    const running: Running = { job: workspace ? { ...job, cwd: workspace.cwd } : job, workspace, cancelled: false, timedOut: false, progressOffset: 0, pastLimit, awaited: pastLimit && job.runner !== "shell" };
     this.running.set(job.id, running);
     this.ensureWatcher();
 

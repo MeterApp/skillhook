@@ -4,6 +4,8 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- Short jobs no longer wait behind a queue full of long agent runs. When every slot is taken, one `shell` job at a time still starts, also at the full `concurrency` and not only under a reduced limit, and so does one job whose caller holds its request open with `?wait=`. Before, eight agent runs could hold webhook relays, health checks and a 20-second answer to CI for an hour.
+
 ## 0.31.3 (2026-12-26)
 
 - A mistake in a repository's `skillhook.yaml` no longer stops all of its hooks. The running server keeps serving the last version that loaded and reports the error until the file is fixed. Before, every webhook of that repository got `404 unknown_skill`, including the one that pulls the fix.
