@@ -4,6 +4,8 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- On macOS and Linux, jobs and everything they start run at a lower processor priority (nice 5) than the skillhook server. On a busy machine the server gets the processor first, so webhooks wait less.
+
 ## 0.31.3 (2026-12-26)
 
 - A mistake in a repository's `skillhook.yaml` no longer stops all of its hooks. The running server keeps serving the last version that loaded and reports the error until the file is fixed. Before, every webhook of that repository got `404 unknown_skill`, including the one that pulls the fix.

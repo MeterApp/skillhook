@@ -337,6 +337,9 @@ Check `skillhook health --json` for the **job capacity** row, or read `queue.cap
 restart, run `skillhook config set concurrency_mode fixed`. To restore adaptive behavior, run
 `skillhook config set concurrency_mode adaptive`. Other processes and CI workers keep their own limits.
 
+On macOS and Linux a job, with everything it starts, runs five nice steps below the server, so the server gets the
+processor first. CI runners on the same machine do not: give their service `Nice` 10 (launchd) or `Nice=10` (systemd).
+
 ## Doctor
 
 `skillhook doctor` prints one line per check with a hint for anything that is not ok, and exits 1 when a check fails. `--json` returns `{checks, ok, summary, public_url, server}`.
