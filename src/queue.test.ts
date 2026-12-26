@@ -58,7 +58,7 @@ describe("capacity-aware dispatch", () => {
     }
   });
 
-  it("starts one shell job at a time past a reduced limit, never another agent and never past the ceiling", async () => {
+  it("starts one shell job at a time past a reduced limit, and never another agent", async () => {
     const paths = tempHome("skillhook-shell-lane-");
     writeConfigFile(paths, { concurrency: 3 });
     const config = loadConfig(paths);
@@ -92,6 +92,55 @@ describe("capacity-aware dispatch", () => {
       release.get("shell-2")!();
       expect((await queue.waitFor(guard.id, 5000))?.status).toBe("succeeded");
       expect(queue.stats()).toMatchObject({ running: 1, queued: 1 });
+    } finally {
+      const stopped = queue.shutdown();
+      for (const finish of release.values()) finish();
+      await stopped;
+    }
+  });
+
+  it("keeps one shell lane and one lane for a waiting caller open when agents fill every slot", async () => {
+    const paths = tempHome("skillhook-short-lanes-");
+    writeConfigFile(paths, { concurrency: 1, runners: { claude: { command: FAKE_CLAUDE } } });
+    const config = loadConfig(paths);
+    const store = new JobStore(paths.jobsDir, { maxJobs: 100, dedupeWindowSeconds: 60 });
+    const started: string[] = [];
+    const release = new Map<string, () => void>();
+    const queue = new JobQueue({
+      store, config, registry: new SkillRegistry(paths.skillsDir), secrets: () => ({}), logger: silentLogger,
+      readiness: new ReadinessCache({ config: () => config, env: () => ({}), check: async (runner) => ({ runner, found: true, authenticated: true, ready: true, detail: "ready", checked_at: "2026-12-26T00:00:00Z" }) }),
+      diskRoom: () => true,
+      diskCheck: async (_jobs, _cwd, runner) => new Promise<void>((resolve) => { const id = `${runner}-${started.length}`; started.push(id); release.set(id, resolve); }),
+    });
+    const add = (name: string, runner: "shell" | "claude") => {
+      const skillMd = runner === "shell" ? SHELL_SKILL.replace("adhoc-shell", name) : `---\nname: ${name}\ndescription: Agent.\nskillhook:\n  runner: claude\n---\nBody\n`;
+      const { job } = createAdhocJob({ config, store }, { skillMd, payload: {} });
+      queue.enqueue(job);
+      return job;
+    };
+    const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 50));
+    try {
+      add("agent-one", "claude");
+      await vi.waitFor(() => expect(started).toEqual(["claude-0"]));
+      add("agent-two", "claude");
+      add("relay-one", "shell");
+      add("relay-two", "shell");
+      await vi.waitFor(() => expect(started).toEqual(["claude-0", "shell-1"]));
+      const asked = add("asked-one", "claude");
+      const next = add("asked-two", "claude");
+      await settle();
+      expect(started).toHaveLength(2);
+      // Nobody waits for agent-two, so it stays queued; of the two callers' jobs, one starts at a time.
+      const answer = queue.answerFor(asked.id, 5000);
+      const second = queue.answerFor(next.id, 100);
+      await vi.waitFor(() => expect(started).toEqual(["claude-0", "shell-1", "claude-2"]));
+      expect((await second)?.status).toBe("queued");
+      release.get("claude-2")!();
+      expect((await answer)?.status).toBe("succeeded");
+      await settle();
+      // The second caller gave up, so its job waits for a slot like any other.
+      expect(started).toHaveLength(3);
+      expect(queue.stats()).toMatchObject({ running: 2, queued: 3 });
     } finally {
       const stopped = queue.shutdown();
       for (const finish of release.values()) finish();

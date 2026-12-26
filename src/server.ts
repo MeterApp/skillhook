@@ -732,7 +732,7 @@ export function createServer(deps: ServerDeps): Server {
 
   async function respondWithJob(res: ServerResponse, job: JobRecord, wait: number, extra: Record<string, unknown> = {}): Promise<void> {
     if (wait > 0) {
-      const finished = await queue.waitFor(job.id, wait * 1000);
+      const finished = await queue.answerFor(job.id, wait * 1000);
       if (finished && finished.status !== "queued" && finished.status !== "running") {
         return send(res, 200, { ok: finished.status === "succeeded", ...extra, job_id: finished.id, title: finished.title ?? null, status: finished.status, outcome: finished.outcome ?? null, result: finished.result ?? null, error: finished.error ?? null, response: finished.response ?? null, job: publicJob(finished) });
       }
