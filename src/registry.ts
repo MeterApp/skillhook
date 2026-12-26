@@ -53,7 +53,8 @@ export function configProjects(paths: Paths): () => string[] {
  * config order, then the skills Skillhook Cloud assigned to this machine (`<home>/cloud-skills`, docs/cloud.md).
  * `get()` re-reads a skill whose SKILL.md changed, a project whose skillhook.yaml (or a referenced SKILL.md) changed and
  * a cloud skill whose installed definition changed; `list()` rescans everything. Edits apply to the next webhook without
- * a restart. A name defined twice belongs to the earlier source; the later definition is reported as an error, so a
+ * a restart. A skillhook.yaml that stops loading leaves the hooks of its last good version in service (kept in memory,
+ * so not across a restart) and is reported as an error until it loads again. A name defined twice belongs to the earlier source; the later definition is reported as an error, so a
  * local file always wins over what the cloud sent.
  * Changes noticed by either call are reported to `onChange` listeners once a first `list()` has primed the registry
  * (the server lists at startup), so a listener sees edits, not the initial inventory. Every skill carries its
@@ -62,6 +63,8 @@ export function configProjects(paths: Paths): () => string[] {
 export class SkillRegistry {
   private cache = new Map<string, Skill>();
   private projectCache = new Map<string, LoadedProject>();
+  /** Each project as it last loaded, for the time its skillhook.yaml does not. */
+  private lastGood = new Map<string, LoadedProject>();
   private cloudCache = new Map<string, Skill>();
   private known = new Map<string, { file: string; mtimeMs: number; source: SkillSource }>();
   private primed = false;
@@ -134,6 +137,13 @@ export class SkillRegistry {
     if (cached && projectIsFresh(cached)) return cached;
     const loaded = loadProject(entry, this.options.base);
     for (const hook of loaded.hooks) this.decorate(hook);
+    // One bad edit must not take every hook of a repository down (the pull that brings its fix is often one of them):
+    // a file that is there but does not load leaves the last version that did in service, with the error reported.
+    // A file or directory that is gone stops the hooks: that is how a person removes them.
+    const good = loaded.invalid ? this.lastGood.get(entry) : undefined;
+    if (good) Object.assign(loaded, { hooks: good.hooks, errors: good.errors, skills: good.skills, last_good: true });
+    else if (loaded.error) this.lastGood.delete(entry);
+    else this.lastGood.set(entry, loaded);
     this.projectCache.set(entry, loaded);
     return loaded;
   }
@@ -141,7 +151,7 @@ export class SkillRegistry {
   /** Every linked project, loaded (with errors, if any). */
   projects(): LoadedProject[] {
     const entries = this.entries();
-    for (const key of [...this.projectCache.keys()]) if (!entries.includes(key)) this.projectCache.delete(key);
+    for (const cache of [this.projectCache, this.lastGood]) for (const key of [...cache.keys()]) if (!entries.includes(key)) cache.delete(key);
     return entries.map((entry) => this.project(entry));
   }
 
@@ -190,8 +200,8 @@ export class SkillRegistry {
     const projects = this.projects();
     for (const project of projects) {
       if (project.error) {
-        loaded.errors.push({ dir: project.dir, name: path.basename(project.dir), error: project.error });
-        continue;
+        loaded.errors.push({ dir: project.dir, name: path.basename(project.dir), error: project.last_good ? `${project.error}\nStill serving the ${project.hooks.length} hook(s) of the last version that loaded` : project.error });
+        if (!project.last_good) continue;
       }
       for (const hook of project.hooks) {
         const existing = owner.get(hook.name);
