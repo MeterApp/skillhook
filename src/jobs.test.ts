@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { isWaitingForHuman, JobStore } from "./jobs.js";
 import type { WebhookEvent } from "./payload.js";
@@ -153,6 +153,28 @@ describe("JobStore", () => {
     for (const query of [{ limit: 1 }, { limit: 12 }, { limit: 30, since: "2026-09-28T12:00:07.600Z" }]) {
       expect(await s.recent(query)).toEqual(s.list(query));
     }
+  });
+
+  it("pages like listPage without holding the event loop, and skips jobs of another skill once it knows them", async () => {
+    const s = store(500);
+    for (let i = 0; i < 60; i++) {
+      const job = s.create({ id: `20260928T1200${String(i).padStart(2, "0")}Z-aaaaaa`, skill: i === 5 ? "rare" : "busy", trigger: i % 2 ? "webhook" : "schedule", runner: "shell",
+        source: { ip: "", method: "POST", path: "", content_type: null }, event: event("a", {}) });
+      if (i % 3 === 0) s.update(job.id, { status: "failed", failure: { kind: i % 2 ? "auth" : "crash", retryable: false } });
+    }
+    for (const filter of [{}, { limit: 7 }, { skill: "rare", limit: 20 }, { status: "failed" as const, limit: 4 }, { trigger: ["webhook" as const], failure: "auth" as const }, { after: "20260928T120030Z-aaaaaa", limit: 3 },
+      { since: "2026-09-28T12:00:10.400Z", until: "2026-09-28T12:00:20Z" }, { waiting: true }]) {
+      expect(await s.page(filter)).toEqual(s.listPage(filter));
+    }
+    let turns = 0;
+    const timer = setInterval(() => turns++, 0);
+    await new JobStore(s.jobsDir, { maxJobs: 500, dedupeWindowSeconds: 60 }).page({ skill: "nobody" });
+    clearInterval(timer);
+    expect(turns).toBeGreaterThan(0);
+    // Unread now: a record that would match if it were opened again is not found.
+    const other = s.pathsFor("20260928T120007Z-aaaaaa").job;
+    writeFileSync(other, readFileSync(other, "utf8").replace('"busy"', '"rare"'));
+    expect((await s.page({ skill: "rare" })).jobs.map((j) => j.id)).toEqual(["20260928T120005Z-aaaaaa"]);
   });
 
   it("persists both delivery ids with independent lifetimes", () => {

@@ -4,6 +4,7 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- Listing jobs over the admin API (`GET /jobs`, `GET /stats`) no longer stops the server while it reads the job folders. With 10,000 kept jobs, one request for a skill that runs rarely held up webhooks and schedules for seconds.
 - After Homebrew removes a running server's Node binary, job helpers and update checks can use the current binary from the same formula. The server now checks a newer installation against the current configuration even with automatic updates off. Health reports a rejection before a manual restart.
 - On macOS and Linux, jobs and everything they start run at a lower processor priority (nice 5) than the skillhook server. On a busy machine the server gets the processor first, so webhooks wait less.
 - New skill setting `priority: high`: jobs of that skill start before everything else in the queue, and one at a time starts even when every slot is taken. Use it for work a person waits on, such as customer email, on a machine whose long agent runs can hold the queue for hours.
