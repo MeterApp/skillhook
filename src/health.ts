@@ -86,7 +86,7 @@ export interface HealthOptions {
   /** Read systemd lingering (tests). Default: `loginctl show-user`. */
   linger?: () => Promise<"yes" | "no" | "unknown">;
   /** Facts of the server this runs inside, instead of probing it over HTTP. */
-  live?: () => { started_at: string; queue: { running: number; queued: number; capacity?: CapacitySnapshot }; stalls?: StallSummary };
+  live?: () => { started_at: string; queue: { running: number; queued: number; capacity?: CapacitySnapshot }; stalls?: StallSummary; rejectedVersion?: string | undefined };
   /** Swap and the processes holding the most memory. Default: `sysctl`/`/proc/meminfo` and `ps`. */
   memory?: () => Promise<MemoryFacts | undefined>;
   /** For the slow probes (`claude mcp list` connects to every server, `codex doctor`). Default 20 s. */
@@ -547,6 +547,9 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
       const reduced = capacity.limit < capacity.ceiling;
       const detail = `${capacity.mode} concurrency, ${capacity.limit} of ${capacity.ceiling} slots (${capacity.reason}), ${live.queue.running} running, ${live.queue.queued} queued`;
       check("skillhook", "job capacity", reduced ? "warn" : "ok", detail, reduced ? "Running jobs finish normally. Skillhook raises the limit as the machine recovers." : undefined, { ...capacity });
+    }
+    if (live.rejectedVersion) {
+      check("skillhook", "restart compatibility", "fail", `Installed skillhook ${live.rejectedVersion} rejects this home's config`, "Keep the current server running. Check skillhook.json with the installed CLI before restarting.");
     }
     if (live.stalls) {
       const row = responsivenessCheck(live.stalls);

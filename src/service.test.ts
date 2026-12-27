@@ -1,7 +1,7 @@
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { hasSystemdUser, keptAliveByLaunchd, otherHomeRefusal, parseLinger, renderLaunchdPlist, renderSystemdUnit, runModeOf, serviceHomeOf, serviceSpec } from "./service.js";
+import { childNodePath, hasSystemdUser, keptAliveByLaunchd, otherHomeRefusal, parseLinger, renderLaunchdPlist, renderSystemdUnit, runModeOf, serviceHomeOf, serviceSpec } from "./service.js";
 import { tempHome } from "./test-support/helpers.js";
 
 describe("service files", () => {
@@ -25,6 +25,22 @@ describe("service files", () => {
     expect(unit).toContain(`ExecStart=${spec.node}`);
     expect(unit).toContain(`serve --dir ${paths.home}`);
     expect(unit).toContain("Restart=always");
+  });
+});
+
+describe("childNodePath", () => {
+  it.each([["/opt/homebrew", "node"], ["/usr/local", "node@22"]])("survives an upgrade of %s %s", (prefix, formula) => {
+    const cellar = `${prefix}/Cellar/${formula}`;
+    const old = cellar + "/22.0.0/bin/node";
+    const stable = `${prefix}/opt/${formula}/bin/node`;
+    const current = cellar + "/22.1.0/bin/node";
+    const missing = () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); };
+    const upgraded = (file: string) => file === stable ? current : missing();
+    expect(childNodePath(old, upgraded)).toBe(stable);
+    expect(childNodePath(old, (file) => file)).toBe(old);
+    expect(childNodePath(old, missing)).toBe(old);
+    expect(childNodePath(old, (file) => file === stable ? "/other/bin/node" : missing())).toBe(old);
+    expect(childNodePath("/tmp/Cellar/node/1/bin/node", upgraded)).toBe("/tmp/Cellar/node/1/bin/node");
   });
 });
 
