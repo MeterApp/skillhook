@@ -234,6 +234,8 @@ export type JobArtifact = "stdout" | "stderr" | "prompt" | "result" | "payload" 
 export const JOB_ARTIFACTS: JobArtifact[] = ["stdout", "stderr", "prompt", "result", "payload", "event", "response"];
 
 const RESULT_INLINE_MAX = 20_000;
+/** Records read at once by the asynchronous scans. */
+const READ_BATCH = 8;
 
 interface DeliveryIndex {
   [key: string]: { job: string; at: number; expires_at?: number };
@@ -247,6 +249,8 @@ export class JobStore {
   // resume links incrementally so retention never scans every record per hook.
   private activeResumes?: Map<string, string>;
   private pruneScheduled = false;
+  /** The skill of each record `read` saw, by job id. */
+  private readonly skillOf = new Map<string, string>();
   private pruneError?: (error: unknown) => void;
 
   /** Coalesce daemon retention work outside admission. One-shot callers still
@@ -384,19 +388,12 @@ export class JobStore {
   async *scanRecent(since?: string): AsyncGenerator<JobRecord> {
     const cutoff = wholeSecond(since);
     const ids = (await readdir(this.jobsDir)).filter(isJobId).sort().reverse();
-    for (let offset = 0; offset < ids.length; offset += 8) {
-      const batch = ids.slice(offset, offset + 8);
+    for (let offset = 0; offset < ids.length; offset += READ_BATCH) {
+      const batch = ids.slice(offset, offset + READ_BATCH);
       if (cutoff !== undefined && (idToDate(batch[0]!)?.getTime() ?? Infinity) < cutoff) break;
       const records = await Promise.all(batch.map(async (id) => {
         if (cutoff !== undefined && (idToDate(id)?.getTime() ?? Infinity) < cutoff) return;
-        try {
-          const record = JSON.parse(await readFile(this.pathsFor(id).job, "utf8")) as JobRecord;
-          separateResumeDecision(record);
-          return record;
-        } catch {
-          // A record pruned while the scan was running is absent, as in get().
-          return undefined;
-        }
+        return this.read(id);
       }));
       for (const record of records) if (record) yield record;
     }
@@ -417,40 +414,56 @@ export class JobStore {
 
   /** Newest first, with a cursor. Ids encode their creation time, so `since`/`until`/`after` are decided before a `job.json` is read. */
   listPage(filter: JobFilter = {}): JobPage {
-    const statuses = filter.status ? (Array.isArray(filter.status) ? filter.status : [filter.status]) : undefined;
-    const triggers = filter.trigger ? (Array.isArray(filter.trigger) ? filter.trigger : [filter.trigger]) : undefined;
-    const outcomes = filter.outcome ? (Array.isArray(filter.outcome) ? filter.outcome : [filter.outcome]) : undefined;
-    // Ids encode whole seconds, so the bounds are compared at that resolution.
-    const since = wholeSecond(filter.since);
-    const until = wholeSecond(filter.until);
     const limit = Math.max(1, filter.limit ?? 50);
+    const matches = jobMatcher(filter);
     const out: JobRecord[] = [];
-    for (const id of this.ids()) {
-      if (filter.after && id >= filter.after) continue;
-      const created = idToDate(id)?.getTime();
-      if (created !== undefined) {
-        if (until !== undefined && created > until) continue;
-        if (since !== undefined && created < since) break;
-      }
+    for (const id of this.idsWithin(filter)) {
       const job = this.get(id);
-      if (!job) continue;
-      if (filter.skill && job.skill !== filter.skill) continue;
-      if (filter.account && job.account !== filter.account) continue;
-      if (statuses && !statuses.includes(job.status)) continue;
-      if (triggers && !triggers.includes(job.trigger)) continue;
-      if (outcomes) {
-        const outcome = jobOutcome(job);
-        if (!outcome || !outcomes.includes(outcome)) continue;
-      }
-      if (filter.waiting && !isWaitingForHuman(job)) continue;
-      if (filter.failure) {
-        const kinds = Array.isArray(filter.failure) ? filter.failure : [filter.failure];
-        if (!job.failure || !kinds.includes(job.failure.kind)) continue;
-      }
+      if (!job || !matches(job)) continue;
       out.push(job);
       if (out.length >= limit) break;
     }
-    return { jobs: out, next_after: out.length >= limit ? (out[out.length - 1] as JobRecord).id : null };
+    return jobPage(out, limit);
+  }
+
+  /** `listPage` for the server. A filter few jobs match reads every retained record, and thousands of synchronous reads
+   * hold up webhooks for seconds. A job never changes its skill, so a repeated `skill` query skips the others unread. */
+  async page(filter: JobFilter = {}): Promise<JobPage> {
+    const limit = Math.max(1, filter.limit ?? 50);
+    const matches = jobMatcher(filter);
+    const names = await readdir(this.jobsDir);
+    const ids = this.idsWithin(filter, names.filter(isJobId).sort().reverse())
+      .filter((id) => !filter.skill || (this.skillOf.get(id) ?? filter.skill) === filter.skill);
+    const out: JobRecord[] = [];
+    for (let offset = 0; offset < ids.length && out.length < limit; offset += READ_BATCH) {
+      for (const job of await Promise.all(ids.slice(offset, offset + READ_BATCH).map((id) => this.read(id)))) {
+        if (job && out.length < limit && matches(job)) out.push(job);
+      }
+    }
+    return jobPage(out, limit);
+  }
+
+  /** The ids (newest first) inside the filter's cursor and time bounds, compared at the whole seconds ids encode. */
+  private idsWithin(filter: JobFilter, ids = this.ids()): string[] {
+    const since = wholeSecond(filter.since);
+    const until = wholeSecond(filter.until);
+    return ids.filter((id) => {
+      if (filter.after && id >= filter.after) return false;
+      const created = idToDate(id)?.getTime();
+      return created === undefined || ((until === undefined || created <= until) && (since === undefined || created >= since));
+    });
+  }
+
+  /** One record off the event loop; undefined when it was pruned meanwhile or does not parse. */
+  private async read(id: string): Promise<JobRecord | undefined> {
+    try {
+      const record = JSON.parse(await readFile(this.pathsFor(id).job, "utf8")) as JobRecord;
+      separateResumeDecision(record);
+      this.skillOf.set(id, record.skill);
+      return record;
+    } catch {
+      return undefined;
+    }
   }
 
   /** Checkpoint dispatch order at a graceful exit; records and payloads stay in their original directories. */
@@ -535,6 +548,7 @@ export class JobStore {
       const job = this.get(id);
       if (job && (!TERMINAL_STATUSES.includes(job.status) || isWaitingForHuman(job))) continue;
       rmSync(this.pathsFor(id).dir, { recursive: true, force: true });
+      this.skillOf.delete(id);
       removed++;
       if (ids.length - removed <= keep) break;
     }
@@ -546,8 +560,34 @@ export class JobStore {
     if (!existsSync(paths.dir)) return false;
     rmSync(paths.dir, { recursive: true, force: true });
     this.activeResumes?.delete(id);
+    this.skillOf.delete(id);
     return true;
   }
+}
+
+/** Whether a record passes the filters that need its content (the rest are decided from its id). */
+function jobMatcher(filter: JobFilter): (job: JobRecord) => boolean {
+  const list = <T>(value: T | T[] | undefined): T[] | undefined => (value === undefined || value === "" ? undefined : Array.isArray(value) ? value : [value]);
+  const statuses = list(filter.status);
+  const triggers = list(filter.trigger);
+  const outcomes = list(filter.outcome);
+  const kinds = list(filter.failure);
+  return (job) => {
+    if (filter.skill && job.skill !== filter.skill) return false;
+    if (filter.account && job.account !== filter.account) return false;
+    if (statuses && !statuses.includes(job.status)) return false;
+    if (triggers && !triggers.includes(job.trigger)) return false;
+    if (outcomes) {
+      const outcome = jobOutcome(job);
+      if (!outcome || !outcomes.includes(outcome)) return false;
+    }
+    if (filter.waiting && !isWaitingForHuman(job)) return false;
+    return !kinds || (job.failure !== undefined && kinds.includes(job.failure.kind));
+  };
+}
+
+function jobPage(jobs: JobRecord[], limit: number): JobPage {
+  return { jobs, next_after: jobs.length >= limit ? (jobs[jobs.length - 1] as JobRecord).id : null };
 }
 
 export function isTerminal(status: JobStatus): boolean {

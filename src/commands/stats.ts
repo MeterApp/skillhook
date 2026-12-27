@@ -12,7 +12,7 @@ export async function statsCommand(ctx: Ctx): Promise<number> {
   const untilRaw = str(ctx.flags, "until");
   const until = parseSince(untilRaw);
   if (untilRaw && !until) throw new UsageError("--until must be an ISO-8601 instant", STATS_USAGE);
-  const report = collectStats(ctx.store(), ctx.deliveryLog(), { since, until, skill: str(ctx.flags, "skill") });
+  const report = await collectStats(ctx.store(), ctx.deliveryLog(), { since, until, skill: str(ctx.flags, "skill") });
   ctx.print(formatStats(report), report);
   return 0;
 }

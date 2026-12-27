@@ -93,7 +93,7 @@ describe("computeStats", () => {
     expect(formatStats(empty)).toContain("jobs (all time): 0 total · none · success n/a");
   });
 
-  it("collects from the store and the delivery log within a window", () => {
+  it("collects from the store and the delivery log within a window", async () => {
     const paths = tempHome("skillhook-stats-");
     const store = new JobStore(paths.jobsDir, { maxJobs: 100, dedupeWindowSeconds: 60 });
     const log = new DeliveryLog(paths.jobsDir, () => ({ max: 100, store_bodies: false, body_max_bytes: 100 }));
@@ -105,13 +105,13 @@ describe("computeStats", () => {
     store.update(fresh.id, { status: "failed", failure: { kind: "auth", retryable: false }, duration_ms: 7 });
     log.record({ skill: "s", received_at: "2026-09-01T00:00:00.000Z", outcome: "accepted", http_status: 202, job_id: old.id, ip: "1.1.1.1", method: "POST", path: "/hooks/s", query: {}, headers: {}, content_type: "application/json", bytes: 2, duration_ms: 1 });
     log.record({ skill: "s", received_at: new Date().toISOString(), outcome: "rejected", http_status: 401, ip: "1.1.1.1", method: "POST", path: "/hooks/s", query: {}, headers: {}, content_type: "application/json", bytes: 2, duration_ms: 1 });
-    const all = collectStats(store, log);
+    const all = await collectStats(store, log);
     expect(all.jobs.total).toBe(2);
     expect(all.deliveries.total).toBe(2);
-    const recent = collectStats(store, log, { since: parseSince("24h") });
+    const recent = await collectStats(store, log, { since: parseSince("24h") });
     expect(recent.jobs.total).toBe(1);
     expect(recent.jobs.by_failure_kind.auth).toBe(1);
     expect(recent.deliveries).toMatchObject({ total: 1, by_outcome: { rejected: 1 } });
-    expect(collectStats(store, undefined, { skill: "nope" }).jobs.total).toBe(0);
+    expect((await collectStats(store, undefined, { skill: "nope" })).jobs.total).toBe(0);
   });
 });

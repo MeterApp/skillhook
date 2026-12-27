@@ -232,9 +232,9 @@ export interface StatsQuery {
 }
 
 /** The report over what is on disk: the job directories and the delivery log, newest first, capped by `limit`. */
-export function collectStats(store: JobStore, deliveryLog: DeliveryLog | undefined, query: StatsQuery = {}): StatsReport {
+export async function collectStats(store: JobStore, deliveryLog: DeliveryLog | undefined, query: StatsQuery = {}): Promise<StatsReport> {
   const limit = query.limit ?? 5000;
-  const jobs = store.list({ since: query.since, until: query.until, skill: query.skill, limit });
+  const { jobs } = await store.page({ since: query.since, until: query.until, skill: query.skill, limit });
   const deliveries = deliveryLog ? deliveryLog.list({ since: query.since, skill: query.skill, limit }).deliveries.filter((d) => !query.until || d.received_at <= query.until) : [];
   return computeStats({ jobs, deliveries, since: query.since, until: query.until, skill: query.skill });
 }

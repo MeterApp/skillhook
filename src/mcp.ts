@@ -698,13 +698,13 @@ export function buildMcpServer(paths: Paths, env: NodeJS.ProcessEnv = process.en
   server.registerTool(
     "get_stats",
     { title: "Stats", description: "Numbers over the jobs and deliveries on this machine: jobs by status, outcome, trigger, runner and failure kind, success and completion rates, duration and queue-wait percentiles, cost and tokens, deliveries by outcome and HTTP status, and the same per skill. `since` takes 24h, 7d, 2w or an ISO-8601 instant.", inputSchema: z.object({ since: z.string().optional(), until: z.string().optional(), skill: z.string().optional() }) },
-    wrap(({ since, until, skill }) => {
+    wrap(async ({ since, until, skill }) => {
       const parsedSince = parseSince(since);
       if (since && !parsedSince) throw new Error("since must be like 24h, 7d, 2w or an ISO-8601 instant");
       const parsedUntil = parseSince(until);
       if (until && !parsedUntil) throw new Error("until must be an ISO-8601 instant");
       const o = ops();
-      const report = collectStats(o.store, o.deliveryLog, { since: parsedSince, until: parsedUntil, skill });
+      const report = await collectStats(o.store, o.deliveryLog, { since: parsedSince, until: parsedUntil, skill });
       return ok({ ...report }, formatStats(report));
     }),
   );

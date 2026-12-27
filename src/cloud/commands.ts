@@ -213,12 +213,12 @@ const readHandlers: Partial<Record<CommandType, CommandHandler>> = {
     if (!job) throw new CommandError("not_found", `unknown job ${args.id}`);
     return { result: { job_id: job.id, status: job.status, ...readProgress(deps.store.pathsFor(job.id).dir, { timelineLimit: 200 }) } };
   },
-  "stats.get": (args: Args<{ since?: string; until?: string; skill?: string }>, _c, deps) => {
+  "stats.get": async (args: Args<{ since?: string; until?: string; skill?: string }>, _c, deps) => {
     const since = parseSince(args.since);
     if (args.since && !since) throw new CommandError("invalid_args", "since must be like 24h, 7d or an ISO-8601 instant");
     const until = parseSince(args.until);
     if (args.until && !until) throw new CommandError("invalid_args", "until must be an ISO-8601 instant");
-    return { result: collectStats(deps.store, deps.deliveryLog, { since, until, skill: args.skill }) };
+    return { result: await collectStats(deps.store, deps.deliveryLog, { since, until, skill: args.skill }) };
   },
   "config.get": (_a, _c, deps) => ({ result: { config: deps.config, hot_keys: HOT_CONFIG_KEYS, restart_keys: RESTART_CONFIG_KEYS } }),
   "secret.list": (_a, _c, deps) => ({ result: { names: Object.keys(deps.fileSecrets()).sort() } }),
