@@ -1,5 +1,7 @@
 # Runners
 
+On Windows, run `skillhook serve` in a terminal. Service installation is for launchd and systemd. For Claude and Codex, Skillhook looks for a native executable or the package entry point next to an npm shim. It passes arguments directly, without a command shell. For a custom wrapper, configure an executable and its arguments as an array, such as `["node", "C:/tools/runner.js"]`.
+
 A runner is the program skillhook starts for a job. Three exist: `claude` (Claude Code, `claude -p`), `codex` (OpenAI Codex CLI, `codex exec`) and `shell` (any command). The runner, model, effort and working directory are resolved per job:
 
 1. explicit overrides (`skillhook run --runner/--model/--effort/--cwd`, the `POST /skills/<name>/run` body, the MCP `run_skill` tool), then

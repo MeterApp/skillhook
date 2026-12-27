@@ -1,6 +1,7 @@
 import { responseSchemaFor } from "../response.js";
 import { expandTilde, isPlainObject } from "../util.js";
-import { commandParts, lastLines, shellQuote, uniqueDirs, type Runner, type RunnerOutcome, type StreamState } from "./types.js";
+import { runnerCommand } from "./command.js";
+import { lastLines, shellQuote, uniqueDirs, type Runner, type RunnerOutcome, type StreamState } from "./types.js";
 
 function extractText(message: unknown): string | undefined {
   if (typeof message !== "object" || message === null) return undefined;
@@ -105,7 +106,7 @@ export const claudeRunner: Runner = {
   build(ctx) {
     const runnerConfig = ctx.config.runners.claude;
     const skillConfig = ctx.skill.config.claude ?? {};
-    const { command, lead } = commandParts(runnerConfig.command);
+    const { command, lead } = runnerCommand(runnerConfig.command, ctx.env.PATH);
     const args = [...lead, "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", skillConfig.permission_mode ?? runnerConfig.permission_mode, "--permission-prompts", "none"];
     // A person answered the agent's question: continue that session rather than starting over.
     if (ctx.resume) args.push("--resume", ctx.resume.sessionId);

@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { expandTilde, isPlainObject } from "../util.js";
-import { commandParts, lastLines, shellQuote, uniqueDirs, type Runner, type RunnerOutcome, type StreamState } from "./types.js";
+import { runnerCommand } from "./command.js";
+import { lastLines, shellQuote, uniqueDirs, type Runner, type RunnerOutcome, type StreamState } from "./types.js";
 
 function tomlString(value: string): string {
   return JSON.stringify(value);
@@ -49,7 +50,7 @@ export const codexRunner: Runner = {
   build(ctx) {
     const runnerConfig = ctx.config.runners.codex;
     const skillConfig = ctx.skill.config.codex ?? {};
-    const { command, lead } = commandParts(runnerConfig.command);
+    const { command, lead } = runnerCommand(runnerConfig.command, ctx.env.PATH);
     const sandbox = skillConfig.sandbox ?? runnerConfig.sandbox;
     const network = skillConfig.network_access ?? runnerConfig.network_access;
     const gitWrite = skillConfig.git_write ?? runnerConfig.git_write;

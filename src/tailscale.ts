@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
+import path from "node:path";
 import { promisify } from "node:util";
 import { mergedPath } from "./runners/env.js";
 
@@ -14,9 +15,10 @@ export function findTailscale(): string | undefined {
 }
 
 export function which(binary: string, pathVar = mergedPath(process.env.PATH)): string | undefined {
-  for (const dir of pathVar.split(":")) {
+  for (const dir of pathVar.split(path.delimiter)) {
     if (!dir) continue;
-    const candidate = `${dir}/${binary}`;
+    const candidate = path.join(dir, binary);
+    if (process.platform === "win32" && existsSync(candidate + ".exe")) return candidate + ".exe";
     if (existsSync(candidate)) return candidate;
   }
   return undefined;

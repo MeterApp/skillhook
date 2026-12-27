@@ -7,7 +7,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { probeEnv } from "./runners/env.js";
-import { commandParts } from "./runners/types.js";
+import { runnerCommand } from "./runners/command.js";
 import { which } from "./tailscale.js";
 import { isPlainObject } from "./util.js";
 
@@ -65,8 +65,8 @@ export function execTool(command: string, args: string[], options: { env: Record
 
 /** Where a configured command (`claude`, `/usr/local/bin/claude`, `["node", "/path/cli.js"]`) actually is, on the given PATH. */
 export function resolveCommand(command: string | string[], pathVar: string | undefined): { command: string; lead: string[]; path?: string } {
-  const parts = commandParts(command);
-  const path = parts.command.includes("/") ? (existsSync(parts.command) ? parts.command : undefined) : which(parts.command, pathVar);
+  const parts = runnerCommand(command, pathVar);
+  const path = parts.command.includes("/") || (process.platform === "win32" && parts.command.includes("\\")) ? (existsSync(parts.command) ? parts.command : undefined) : which(parts.command, pathVar);
   return { command: parts.command, lead: parts.lead, path };
 }
 
