@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { acquireUpdateLock, AUTO_INSTALL_RETRY_MS, checkForUpdate, compareVersions, createRestartGate, detectInstall, fetchLatestVersion, formatUpdateNotice, installedAcceptsConfig, installedVersion, isNewerVersion, lastInstall, markInstallAnnounced, parseVersion, planUpdateNotice, readUpdateCache, recordInstall, refreshPlugins, registryUrl as registryUrlOf, releaseUpdateLock, runBackgroundUpdate, spawnBackgroundRefresh, updateCacheFile, updateChecksDisabled, updateStatusFromCache, UPDATE_CHECK_INTERVAL_MS, UPDATE_LOCK_STALE_MS, type InstallInfo } from "./update.js";
+import { acquireUpdateLock, AUTO_INSTALL_RETRY_MS, checkForUpdate, compareVersions, createConfigProbe, createRestartGate, detectInstall, fetchLatestVersion, formatUpdateNotice, installedAcceptsConfig, installedVersion, isNewerVersion, lastInstall, markInstallAnnounced, parseVersion, planUpdateNotice, readUpdateCache, recordInstall, refreshPlugins, registryUrl as registryUrlOf, releaseUpdateLock, runBackgroundUpdate, spawnBackgroundRefresh, updateCacheFile, updateChecksDisabled, updateStatusFromCache, UPDATE_CHECK_INTERVAL_MS, UPDATE_LOCK_STALE_MS, type InstallInfo } from "./update.js";
 import type { ToolExecResult } from "./tools.js";
 import { tempHome } from "./test-support/helpers.js";
 import { VERSION } from "./version.js";
@@ -331,6 +331,18 @@ describe("plugin updates", () => {
 });
 
 describe("restart gate (RA-023)", () => {
+  it("checks manual upgrades and config edits, retries failures and probes again before an automatic restart", async () => {
+    let calls = 0;
+    const probe = createConfigProbe(async () => ++calls === 1 ? { ok: false, error: "invalid config" } : { ok: true });
+    expect((await probe("1", "a", true)).ok).toBe(false);
+    expect((await probe("1", "a", true)).ok).toBe(true);
+    await probe("1", "a", true);
+    expect(calls).toBe(2);
+    await probe("1", "b", true);
+    await probe("2", "b", true);
+    await probe("2", "b", false);
+    expect(calls).toBe(5);
+  });
   const timedOut = { ok: undefined, error: "config check timed out" } as const;
   it("never restarts onto a version that rejected the config while later checks are inconclusive", () => {
     const gate = createRestartGate(3);

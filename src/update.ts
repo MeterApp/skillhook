@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findRunningServer } from "./client.js";
 import type { Paths } from "./paths.js";
-import { restartService, serviceStatus } from "./service.js";
+import { childNodePath, restartService, serviceStatus } from "./service.js";
 import { mergedPath } from "./runners/env.js";
 import { run } from "./tailscale.js";
 import { execTool, parseClaudePlugins, parseCodexPlugins, resolveCommand, type ToolExecResult } from "./tools.js";
@@ -333,7 +333,7 @@ export function detectInstall(modulePath: string = thisModulePath(), version = "
   const prefix = platform === "win32" ? parent : path.posix.basename(parent) === "lib" ? path.posix.dirname(parent) : undefined;
   const bin = prefix === undefined ? undefined : platform === "win32" ? `${prefix}/skillhook.cmd` : `${prefix}/bin/skillhook`;
   if (prefix === undefined || bin === undefined || !exists(bin)) return { method: "project", display: `npm install ${spec} in the project that depends on it` };
-  const execPath = options.execPath ?? process.execPath;
+  const execPath = options.execPath ?? childNodePath();
   const npmCli = npmCliPath(execPath, platform, exists);
   const args = ["install", "-g", "--prefix", prefix, spec];
   const blocked = blockedUnless(nodeModules) ?? blockedUnless(path.posix.dirname(bin));
@@ -459,7 +459,7 @@ function defaultCliPath(): string | undefined {
 export function spawnBackgroundRefresh(paths: Paths, env: NodeJS.ProcessEnv = process.env, cliPath: string | undefined = defaultCliPath()): boolean {
   if (!cliPath || !existsSync(cliPath) || !isDirectory(paths.home)) return false;
   try {
-    const child = spawn(process.execPath, [cliPath, "update", "--refresh", "--dir", paths.home], { detached: true, stdio: "ignore", env, windowsHide: true });
+    const child = spawn(childNodePath(), [cliPath, "update", "--refresh", "--dir", paths.home], { detached: true, stdio: "ignore", env, windowsHide: true });
     child.on("error", () => {
       /* nothing to report: the next command tries again */
     });
@@ -617,7 +617,7 @@ export function installedAcceptsConfig(
     };
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(options.execPath ?? process.execPath, args, { env: { ...(options.env ?? process.env), SKILLHOOK_HOME: paths.home }, stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn(options.execPath ?? childNodePath(), args, { env: { ...(options.env ?? process.env), SKILLHOOK_HOME: paths.home }, stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) {
       resolve({ ok: undefined, error: (error as Error).message });
       return;
@@ -635,6 +635,19 @@ export function installedAcceptsConfig(
     child.on("error", (error) => done({ ok: undefined, error: error.message }));
     child.on("close", (code) => done(code === 0 ? { ok: true } : { ok: false, error: output.trim().slice(0, 1000) || `exited with code ${code}` }));
   });
+}
+
+/** Manual upgrades also need validation. Avoid spawning a CLI every minute for
+ * an accepted manual install. Always recheck before an automatic restart. */
+export function createConfigProbe(probe: () => Promise<InstalledConfigCheck>) {
+  let accepted: string | undefined;
+  return async (version: string, stamp: string, manual: boolean): Promise<InstalledConfigCheck> => {
+    const key = JSON.stringify([version, stamp]);
+    if (manual && accepted === key) return { ok: true };
+    const check = await probe();
+    accepted = check.ok ? key : undefined;
+    return check;
+  };
 }
 
 /** Consecutive inconclusive checks (one a minute) before a server restarts onto a version it has never seen rejected. */

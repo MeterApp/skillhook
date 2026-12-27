@@ -13,6 +13,7 @@ import { buildPrompt, type BuiltPrompt } from "./prompt.js";
 import { responseSchemaFor } from "./response.js";
 import { buildRunEnv, getRunner, withNestedLogin, type AgentApiServer, type RunContext, type Runner, type RunnerInvocation } from "./runners/index.js";
 import { shellQuote } from "./runners/types.js";
+import { childNodePath } from "./service.js";
 import type { Skill } from "./skills.js";
 import { expandTilde, isDirectory } from "./util.js";
 
@@ -32,7 +33,7 @@ export function resolveSkillhookBin(processEnv: NodeJS.ProcessEnv = process.env)
   }
   const here = fileURLToPath(import.meta.url); // dist/run.js or src/run.ts
   const cli = path.join(path.resolve(path.dirname(here), ".."), "dist", "cli.js");
-  return existsSync(cli) ? { command: process.execPath, args: [cli] } : undefined;
+  return existsSync(cli) ? { command: childNodePath(), args: [cli] } : undefined;
 }
 
 export interface RunSettings {

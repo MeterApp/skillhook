@@ -21,8 +21,8 @@ import { createLogger } from "../logger.js";
 import { Scheduler } from "../scheduler.js";
 import { clearServerState, createServer, writeServerState, type ServerControl } from "../server.js";
 import { keptAliveByLaunchd, serviceStatus } from "../service.js";
-import { errorMessage } from "../util.js";
-import { attemptedRecently, autoUpdateEnabled, checkForUpdate, createRestartGate, detectInstall, installedAcceptsConfig, installedVersion, isNewerVersion, lastInstall, releaseNotesUrl, spawnBackgroundRefresh, UPDATE_CHECK_INTERVAL_MS } from "../update.js";
+import { errorMessage, fileStamp } from "../util.js";
+import { attemptedRecently, autoUpdateEnabled, checkForUpdate, createConfigProbe, createRestartGate, detectInstall, installedAcceptsConfig, installedVersion, isNewerVersion, lastInstall, releaseNotesUrl, spawnBackgroundRefresh, UPDATE_CHECK_INTERVAL_MS } from "../update.js";
 import { VERSION } from "../version.js";
 import { DaemonSentry } from "../sentry.js";
 import { MissingEnvTracker, secretSetFix, skillEnvStatus } from "../env-check.js";
@@ -107,7 +107,8 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
   events.on("config.changed", ({ data }) => {
     if (data.applied.includes("concurrency") || data.applied.includes("concurrency_mode")) capacity.sample();
   });
-  const health = new HealthCache(ctx.paths, { ttlMs: () => config.health.cache_seconds * 1000, options: () => ({ env: ctx.io.env, timeoutMs: config.health.probe_timeout_seconds * 1000, live: () => ({ started_at: startedAt, queue: queue.stats(), stalls: loop.summary() }), cloud: () => link?.status() }), events });
+  let rejectedVersion: string | undefined;
+  const health = new HealthCache(ctx.paths, { ttlMs: () => config.health.cache_seconds * 1000, options: () => ({ env: ctx.io.env, timeoutMs: config.health.probe_timeout_seconds * 1000, live: () => ({ started_at: startedAt, queue: queue.stats(), stalls: loop.summary(), rejectedVersion }), cloud: () => link?.status() }), events });
   let shuttingDown = false;
   let removeFatalHandlers = () => {};
   const stop = async (reason: string, options: { force: boolean; waitSeconds: number }) => {
@@ -220,23 +221,22 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
   if (detectInstall().method !== "source") {
     let waitingFor = "";
     const restartGate = createRestartGate();
+    const checkConfig = createConfigProbe(() => installedAcceptsConfig(ctx.paths, { env: ctx.io.env }));
     const restartWindow = automaticRestartWindow();
     setInterval(() => {
       void (async () => {
         const installed = installedVersion();
+        if (rejectedVersion !== installed) rejectedVersion = undefined;
         if (shuttingDown || !installed || !isNewerVersion(installed, VERSION)) return;
         const reason = !autoUpdateEnabled(config) ? "auto_update is off" : !(await control.supervised()) ? "not run by launchd or systemd" : undefined;
-        if (reason) {
-          if (waitingFor !== `${installed}:${reason}`) logger.info("newer version installed; restart to run it", { running: VERSION, installed, waiting_for: reason });
-          waitingFor = `${installed}:${reason}`;
-          return;
-        }
         // A version that rejects this home's config would exit at start and launchd/systemd would restart it in a loop:
         // keep running this version and retry every minute (an edit of skillhook.json or a later release clears it).
-        const check = await installedAcceptsConfig(ctx.paths, { env: ctx.io.env });
+        const check = await checkConfig(installed, fileStamp(ctx.paths.configFile), Boolean(reason));
         if (shuttingDown) return;
         // An inconclusive check (a timeout under load) never overrides an earlier rejection (RA-023).
-        const decision = restartGate(installed, check);
+        if (check.ok !== undefined) rejectedVersion = check.ok ? undefined : installed;
+        // Manual timeouts must not count towards the automatic restart threshold.
+        const decision = reason && check.ok === undefined ? "keep" : restartGate(installed, check);
         if (check.ok === false) {
           if (waitingFor !== `${installed}:config:${check.error}`) logger.error("newer version installed but it rejects the current config; keeping this version running", { running: VERSION, installed, error: check.error });
           waitingFor = `${installed}:config:${check.error}`;
@@ -245,6 +245,11 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
         if (decision === "keep" && check.ok === undefined) {
           if (waitingFor !== `${installed}:inconclusive`) logger.warn("could not check the installed version against the config; keeping this version running for now", { running: VERSION, installed, error: check.error });
           waitingFor = `${installed}:inconclusive`;
+          return;
+        }
+        if (reason) {
+          if (waitingFor !== `${installed}:${reason}`) logger.info("newer version installed; restart to run it", { running: VERSION, installed, waiting_for: reason });
+          waitingFor = `${installed}:${reason}`;
           return;
         }
         // Recheck after async config validation. Only automatic restarts
