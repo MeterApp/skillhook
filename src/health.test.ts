@@ -30,6 +30,11 @@ function byName(report: HealthReport, name: string) {
 }
 
 describe("runHealth", () => {
+  it("reports a config rejected by a manually installed version even with registry checks disabled", async () => {
+    const live = () => ({ started_at: new Date().toISOString(), queue: { running: 0, queued: 0 }, rejectedVersion: "9.0.0" });
+    const report = await runHealth(home(), { ...OFFLINE, deep: false, live });
+    expect(byName(report, "restart compatibility")).toMatchObject({ status: "fail", detail: expect.stringContaining("9.0.0") });
+  });
   it("skips the service check in the container image, where no service manager is expected", async () => {
     const paths = home();
     const report = await runHealth(paths, { ...OFFLINE, env: { ...NO_NET, SKILLHOOK_CONTAINER: "1" }, service: true, deep: false });

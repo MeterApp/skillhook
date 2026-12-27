@@ -341,3 +341,27 @@ export function stableNodePath(execPath = process.execPath): string {
   }
   return execPath;
 }
+
+/** A running daemon can outlive Homebrew's removal of the Cellar directory.
+ * Keep a working executable pinned. Only recover through the same prefix and
+ * formula, never a job's PATH or an unrelated globally linked Node version. */
+export function childNodePath(execPath = process.execPath, resolve: (file: string) => string = realpathSync): string {
+  const match = /^(\/opt\/homebrew|\/usr\/local)\/Cellar\/(node(?:@\d+)?)\/[^/]+\/bin\/node$/.exec(execPath);
+  if (!match) return execPath;
+  try {
+    resolve(execPath);
+    return execPath;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return execPath;
+  }
+  const [, prefix, formula] = match;
+  const stable = `${prefix}/opt/${formula}/bin/node`;
+  try {
+    const target = resolve(stable);
+    const cellar = `${prefix}/Cellar/${formula}/`;
+    if (target.startsWith(cellar) && /^[^/]+\/bin\/node$/.test(target.slice(cellar.length))) return stable;
+  } catch {
+    // A missing or broken opt link cannot help. Preserve the original error.
+  }
+  return execPath;
+}
