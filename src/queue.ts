@@ -1,4 +1,5 @@
 import type { CapacitySnapshot } from "./capacity.js";
+import { lowerJobPriority } from "./job-priority.js";
 import { JobTrace, ResourceMonitor, type JobResources } from "./resource-trace.js";
 import type { AccountWatch } from "./account-watch.js";
 import { resumeAccount } from "./session-account.js";
@@ -1082,6 +1083,7 @@ export class JobQueue extends EventEmitter {
       return fail(`failed to start ${invocation.command}: ${errorMessage(error)}`, { kind: "not_found", retryable: false, message: errorMessage(error) });
     }
     running.child = child;
+    lowerJobPriority(child.pid, (error) => logger.warn("could not lower the job's priority", { job: job.id, error }));
 
     const state: StreamState = {};
     let stdout = "";
