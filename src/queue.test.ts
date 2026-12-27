@@ -421,6 +421,49 @@ describe("JobQueue when the readiness probe hangs", () => {
 });
 
 describe("JobQueue when the disk is full", () => {
+  it.each(["running", "succeeded"])("contains ENOSPC while writing %s, then records one finish without rerunning the job", async (phase) => {
+    const paths = tempHome("skillhook-queue-write-");
+    writeConfigFile(paths, { concurrency: 1 });
+    const config = loadConfig(paths);
+    const store = new JobStore(paths.jobsDir, { maxJobs: 100, dedupeWindowSeconds: 60 });
+    const queue = new JobQueue({ store, config, registry: new SkillRegistry(paths.skillsDir), secrets: () => ({}), logger: silentLogger, progressPollMs: 20, diskPollMs: 20 });
+    const create = () => createAdhocJob({ config, store }, { skillMd: SHELL_SKILL, payload: {} }).job;
+    const job = create();
+    const next = create();
+    const finished: string[] = [];
+    const started: string[] = [];
+    queue.events.on("job.finished", ({ data }) => { finished.push(data.job.id); });
+    queue.events.on("job.started", ({ data }) => { started.push(data.job.id); });
+    const update = store.update.bind(store);
+    let full = true;
+    let writes = 0;
+    store.update = (id, patch) => {
+      if (id === job.id && full && (patch.status === phase || writes)) {
+        writes++;
+        throw Object.assign(new Error("ENOSPC: volume full"), { code: "ENOSPC" });
+      }
+      return update(id, patch);
+    };
+    try {
+      queue.enqueue(job);
+      queue.enqueue(next);
+      await vi.waitFor(() => expect(writes).toBeGreaterThanOrEqual(2), { timeout: 3000 });
+      expect(finished).toEqual([]);
+      expect(queue.cancel(job.id)).toBe(false);
+      expect(queue.stats()).toMatchObject({ running: 1, queued: 1 });
+      full = false;
+      const done = await queue.waitFor(job.id, 3000);
+      if (phase === "running") expect(done).toMatchObject({ status: "failed", failure: { kind: "crash", message: expect.stringContaining("ENOSPC") } });
+      else expect(done).toMatchObject({ status: "succeeded", result: expect.stringContaining("adhoc-ran") });
+      expect((await queue.waitFor(next.id, 3000))?.status).toBe("succeeded");
+      expect(started).toEqual(phase === "running" ? [next.id] : [job.id, next.id]);
+      expect(finished).toEqual([job.id, next.id]);
+    } finally {
+      full = false;
+      await queue.shutdown();
+    }
+  });
+
   it("keeps the job and the server alive when recording the pid from the spawn handler fails with ENOSPC", async () => {
     const paths = tempHome("skillhook-queue-enospc-");
     writeConfigFile(paths, { concurrency: 1 });

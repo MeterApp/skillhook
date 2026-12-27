@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, statSync, writeFileSync, renameSync } from "node:fs";
+import { closeSync, openSync, unlinkSync, mkdirSync, readFileSync, statSync, writeFileSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
@@ -51,8 +51,19 @@ export function readJsonFileOr<T>(file: string, fallback: T): T {
 export function writeJsonFile(file: string, value: unknown): void {
   ensureDir(path.dirname(file));
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  renameSync(tmp, file);
+  const fd = openSync(tmp, "wx", 0o600);
+  try {
+    try {
+      writeFileSync(fd, `${JSON.stringify(value, null, 2)}\n`);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, file);
+  } catch (error) {
+    // A partial write must not take even more space from the next retry.
+    try { unlinkSync(tmp); } catch { /* keep the original failure */ }
+    throw error;
+  }
 }
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
