@@ -643,8 +643,12 @@ and is refused after 60 minutes. The log says when a wait starts and ends. A ser
 restart keeps the job and starts the 60 minutes again. Shell jobs never wait. A job that
 already left the queue (a fallback or a retry) is refused at once.
 
-A failed
-or unavailable measurement fails the job before spawning, with a replay hint.
+If the disk fills while saving the running state, the job fails before its command starts.
+If the final write runs out of space, the server keeps the slot and retries saving the
+outcome every 15 seconds. It does not run the command again. Until the write succeeds
+the final result exists only in memory. Let the server keep running while freeing space.
+
+A failed or unavailable measurement fails the job before spawning, with a replay hint.
 Low-space failures name bounded size measurements of Skillhook workspaces, jobs
 and logs; a scan that exceeds its deadline is explicitly unmeasured. The health
 report warns at 85% usage and fails at 90% or below the agent headroom floor.

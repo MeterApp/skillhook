@@ -144,6 +144,8 @@ interface Running {
   pastLimit?: boolean;
   /** The short lane that admitted it past the limit. */
   lane?: Lane;
+  /** The runner has stopped. Retry just the final write when the volume fills. */
+  pendingFinish?: { patch: Partial<JobRecord>; retryAt: number };
   /** Bytes of `progress.jsonl` already turned into record updates and events. */
   progressOffset: number;
   /** The timeout clock, once the process runs: paused while the agent waits for a person. */
@@ -155,6 +157,11 @@ const USAGE_NEWS_MS = 60_000;
 const STDOUT_KEEP = 32 * 1024 * 1024;
 const KILL_GRACE_MS = 10_000;
 const METER_WAIT_MS = 10 * 60_000;
+function outOfSpace(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === "ENOSPC" || code === "EDQUOT";
+}
+
 const DISK_WAIT_MS = 60 * 60_000;
 const DISK_POLL_MS = 15_000;
 /** How often the progress files of running jobs are read. */
@@ -266,9 +273,9 @@ export class JobQueue extends EventEmitter {
   cancel(id: string): boolean {
     const queuedIndex = this.queued.findIndex((j) => j.id === id);
     if (queuedIndex >= 0) {
+      const updated = this.deps.store.update(id, { status: "cancelled", finished_at: nowIso(), error: "cancelled before it started", outcome: "failed" });
       const [job] = this.queued.splice(queuedIndex, 1);
       this.diskWaits.delete(id);
-      const updated = this.deps.store.update(id, { status: "cancelled", finished_at: nowIso(), error: "cancelled before it started", outcome: "failed" });
       this.deps.logger.info("job cancelled", { job: id, skill: job?.skill });
       this.events.emit("job.cancelled", { job: updated, state: "queued" });
       this.emit("finished", updated);
@@ -276,7 +283,7 @@ export class JobQueue extends EventEmitter {
       return true;
     }
     const running = this.running.get(id);
-    if (!running) return false;
+    if (!running || running.pendingFinish) return false;
     running.cancelled = true;
     killTree(running.child, "SIGTERM");
     setTimeout(() => killTree(running.child, "SIGKILL"), KILL_GRACE_MS).unref();
@@ -324,7 +331,7 @@ export class JobQueue extends EventEmitter {
    */
   answer(id: string, input: { text: string; option?: string; by?: string }): JobAnswer | undefined {
     const running = this.running.get(id);
-    if (!running) return undefined;
+    if (!running || running.pendingFinish) return undefined;
     this.readProgress(running); // catch up first, so a question the watcher has not seen yet is answered, not overwritten
     const answer = answerQuestion(this.deps.store.pathsFor(id).dir, { ...input, requireQuestion: true });
     this.recordAnswer(running, answer);
@@ -430,7 +437,13 @@ export class JobQueue extends EventEmitter {
         if (job.runner !== "shell" && this.waitsForDisk(job, workspace?.cwd ?? job.cwd)) continue;
         this.queued.splice(index, 1);
         this.lastStartedWasReplay = replay;
-        void this.execute(job, workspace, lane === "slot" ? undefined : lane);
+        void this.execute(job, workspace, lane === "slot" ? undefined : lane).catch((error: unknown) => {
+          // The running-state write precedes spawn. If it fails, do not start the job.
+          const active = this.running.get(job.id);
+          if (!active || active.child || !outOfSpace(error)) throw error;
+          const message = errorMessage(error);
+          this.finish(active.job, { status: "failed", error: message, failure: { kind: "crash", retryable: false, message } });
+        });
         if (this.queued.length) this.scheduleDispatch();
         return;
       }
@@ -467,7 +480,11 @@ export class JobQueue extends EventEmitter {
   private ensureWatcher(): void {
     if (this.watcher) return;
     this.watcher = setInterval(() => {
-      for (const running of this.running.values()) this.readProgress(running);
+      for (const running of this.running.values()) {
+        const pending = running.pendingFinish;
+        if (!pending) this.readProgress(running);
+        else if (Date.now() >= pending.retryAt) this.persistFinish(running.job, pending.patch);
+      }
       if (this.running.size === 0 && this.watcher) {
         clearInterval(this.watcher);
         this.watcher = undefined;
@@ -543,14 +560,29 @@ export class JobQueue extends EventEmitter {
     if (trace) {
       this.resources.unwatch(trace);
       patch.resources = structuredClone(trace.data);
-      if (!this.stopping) this.scheduleResourceCheck(job.id, trace);
     }
-    this.running.delete(job.id);
-    this.accountOf.delete(job.id);
     const finished_at = nowIso();
     const started = job.started_at ? Date.parse(job.started_at) : Date.parse(job.created_at);
     const outcome = patch.outcome ?? deriveOutcome(patch.status ?? job.status, job.runner, patch.response ?? job.response);
-    const updated = this.deps.store.update(job.id, { finished_at, duration_ms: Date.now() - started, pid: undefined, outcome, ...patch });
+    this.persistFinish(job, { finished_at, duration_ms: Date.now() - started, pid: undefined, outcome, ...patch });
+  }
+
+  private persistFinish(job: JobRecord, patch: Partial<JobRecord>): void {
+    const running = this.running.get(job.id);
+    let updated: JobRecord;
+    try {
+      updated = this.deps.store.update(job.id, patch);
+    } catch (error) {
+      if (!running || !outOfSpace(error)) throw error;
+      // Keep the slot and workspace until the record is durable. A separate
+      // backlog of results could grow without bound while the disk stays full.
+      if (!running.pendingFinish) this.deps.logger.warn("disk full; retrying final job write", { job: job.id, error: errorMessage(error) });
+      running.pendingFinish = { patch, retryAt: Date.now() + (this.deps.diskPollMs ?? DISK_POLL_MS) };
+      return;
+    }
+    if (running?.trace && !this.stopping) this.scheduleResourceCheck(job.id, running.trace);
+    this.running.delete(job.id);
+    this.accountOf.delete(job.id);
     this.deps.logger.info("job finished", { job: job.id, skill: job.skill, status: updated.status, duration_ms: updated.duration_ms, cost_usd: updated.cost_usd, error: updated.error });
     this.emit("finished", updated);
     this.events.emit("job.finished", { job: updated });
