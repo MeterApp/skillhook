@@ -585,6 +585,13 @@
             "minimum": 1,
             "maximum": 9007199254740991
           },
+          "priority": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "high"
+            ]
+          },
           "serialize_cwd": {
             "type": "boolean"
           },
