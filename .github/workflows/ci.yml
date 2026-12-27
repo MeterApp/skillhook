@@ -18,6 +18,43 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  windows:
+    name: Windows install, pair and run
+    runs-on: windows-latest
+    env:
+      SKILLHOOK_NO_UPDATE_CHECK: "1"
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.14.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile --prefer-offline
+      - run: pnpm run build
+      - name: Install the packed CLI globally in an isolated prefix
+        shell: pwsh
+        run: |
+          $prefix = Join-Path $env:RUNNER_TEMP "skillhook-global"
+          $tarball = npm pack --silent
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm install -g --prefix "$prefix" "./$tarball"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $prefix >> $env:GITHUB_PATH
+      - name: Command Prompt
+        shell: cmd
+        run: skillhook --version
+      - name: PowerShell
+        shell: pwsh
+        run: |
+          $actual = skillhook --version
+          if ($actual -ne (Get-Content package.json -Raw | ConvertFrom-Json).version) { throw "Unexpected version $actual" }
+      - name: Pair with a local fake server and run hello
+        shell: pwsh
+        run: node scripts/check-pairing.mjs "$env:RUNNER_TEMP/skillhook-global/node_modules/@meterapp/skillhook/dist/cli.js"
+
   test:
     name: Node.js ${{ matrix.node-version }}
     runs-on: ubuntu-latest
