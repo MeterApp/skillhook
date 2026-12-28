@@ -2,11 +2,11 @@
   "$schema": "https://code.claude.com/schemas/marketplace.json",
   "name": "meterapp-skillhook",
   "owner": {
-    "name": "Meter",
+    "name": "Meter App Inc.",
     "email": "jonathan@skillhook.dev",
     "url": "https://meterapp.co"
   },
-  "description": "skillhook by Meter: a permanent, secure webhook endpoint on your own machine that runs Agent Skills with Claude Code or Codex.",
+  "description": "Skillhook by Meter App Inc. gives your machine a permanent, secure webhook endpoint that runs Agent Skills with Claude Code or Codex.",
   "plugins": [
     {
       "name": "skillhook",

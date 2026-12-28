@@ -4,6 +4,7 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- The Claude plugin identifies its publisher as Meter App Inc. Its setup skill uses the installed CLI for one-off commands, and the directory listing describes the hosted Skillhook Cloud server.
 - Windows runner checks and jobs can find Claude and Codex on a semicolon-separated PATH and run supported npm packages directly.
 
 - A full disk during a job start or finish no longer takes down the server. The queue retries saving a finished job without repeating its work, and cleans up partial JSON writes.

@@ -35,7 +35,9 @@ npm install -g @meterapp/skillhook   # install globally: the background service 
 skillhook init                       # add --runner codex, --model <name>, --port <n> as needed
 ```
 
-`init` creates the directory, `skillhook.json`, the secrets file with an admin token, and copies the bundled `hello` skill with a fresh bearer secret. Re-running it keeps existing files (`--force` rewrites the config). `npx -y @meterapp/skillhook <command>` works for one-off commands, but install globally before `service install`. The package is `@meterapp/skillhook`; the command it installs is `skillhook`. It keeps itself current from then on: new versions install in the background and the service restarts itself onto them when it is idle (`"auto_update": false` in `skillhook.json` only reports them). `skillhook update --install` upgrades right away and updates this plugin in Claude Code and Codex too; it changes what is installed, so run it when the person asks.
+`init` creates the directory, `skillhook.json`, the secrets file with an admin token, and copies the bundled `hello` skill with a fresh bearer secret. Re-running it keeps existing files (`--force` rewrites the config).
+
+Use the installed `skillhook` command for one-off tasks and for `skillhook service install`. By default, skillhook installs updates in the background and restarts the service when it is idle. Set `"auto_update": false` in `skillhook.json` to report updates without installing them. Run `skillhook update --install` only when the person asks. It upgrades skillhook immediately and updates this plugin in Claude Code and Codex too.
 
 ## 3. Read the doctor
 

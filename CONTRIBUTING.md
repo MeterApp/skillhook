@@ -116,7 +116,9 @@ that point at `./`. `plugins/skillhook/` remains the source of truth here, and
 The mirror is what the plugin directory installs. The directory refuses local MCP servers, scripts
 and package manager files from organizations that are not Verified, so the mirror carries the skills
 and the hosted Skillhook Cloud server only, with its own README (`scripts/plugin-mirror/README.md`) and
-description. The script fails if anything it stages would be refused. This repository's marketplace
+description. Keep `npx` and `uvx` out of the mirror, including examples in skills and their references.
+Use the installed `skillhook` command instead. The staging check scans the generated text because the
+local Claude validator covers only part of the directory review. This repository's marketplace
 keeps both local servers. When MeterApp is Verified, the mirror can carry them again.
 
 After merging a plugin change, run from a clean `main` checkout:
