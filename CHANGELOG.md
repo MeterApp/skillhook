@@ -4,9 +4,12 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.32.1 (2026-12-28)
+
 - Windows runner checks and jobs can find Claude and Codex on a semicolon-separated PATH and run supported npm packages directly.
 
 - A full disk during a job start or finish no longer takes down the server. The queue retries saving a finished job without repeating its work, and cleans up partial JSON writes.
+
 ## 0.32.0 (2026-12-27)
 
 - After Homebrew removes a running server's Node binary, job helpers and update checks can use the current binary from the same formula. The server now checks a newer installation against the current configuration even with automatic updates off. Health reports a rejection before a manual restart.
