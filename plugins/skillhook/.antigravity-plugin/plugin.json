@@ -10,9 +10,9 @@
     "Set up skillhook on this machine and give me a public webhook URL for the hello skill."
   ],
   "author": {
-    "name": "Meter",
+    "name": "Skillhook",
     "email": "jonathan@skillhook.dev",
-    "url": "https://meterapp.co"
+    "url": "https://skillhook.dev"
   },
   "homepage": "https://skillhook.dev/?ref=plugin",
   "repository": "https://github.com/MeterApp/skillhook",
