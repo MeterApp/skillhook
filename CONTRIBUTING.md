@@ -118,7 +118,10 @@ and package manager files from organizations that are not Verified, so the mirro
 and the hosted Skillhook Cloud server only, with its own README (`scripts/plugin-mirror/README.md`) and
 description. Keep `npx` and `uvx` out of the mirror, including examples in skills and their references.
 Use the installed `skillhook` command instead. The staging check scans the generated text because the
-local Claude validator covers only part of the directory review. This repository's marketplace
+local Claude validator covers only part of the directory review. Keep `Skillhook` as `author.name`: the
+directory refused `Meter` as too close to the "Claude Meter" listing, and it ignores generic affixes, so
+`MeterApp` and `Meter App LLC` were refused for our other plugins too. The README names Meter App Inc. as
+the company behind it. This repository's marketplace
 keeps both local servers. When MeterApp is Verified, the mirror can carry them again.
 
 After merging a plugin change, run from a clean `main` checkout:

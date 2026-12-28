@@ -47,6 +47,7 @@ export function stageMirror(checkout) {
     manifest.repository = `https://github.com/${repo}`;
     // Antigravity's description is its own short Marketplace line, already true of the mirror.
     if (directory !== '.antigravity-plugin') manifest.description = mirrorDescription;
+    if (manifest.interface?.longDescription) manifest.interface.longDescription = mirrorDescription;
     writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`);
   }
   const readme = readFileSync(mirrorReadme, 'utf8');
