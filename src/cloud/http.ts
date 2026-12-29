@@ -4,6 +4,34 @@ import { VERSION } from "../version.js";
 import { PROTOCOL_VERSION } from "./protocol.js";
 import { setImmediate } from "node:timers/promises";
 
+/** Only known codes survive. Causes may contain request headers, URLs and proxy credentials. */
+export function networkCause(error: unknown): "dns" | "tls" | "refused" | "timeout" | "reset" | undefined {
+  for (let depth = 0; depth < 5 && error instanceof Error; depth++, error = error.cause) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (typeof code !== "string") continue;
+    if (["ENOTFOUND", "EAI_AGAIN", "EAI_FAIL"].includes(code)) return "dns";
+    if (code.startsWith("ERR_TLS_") || code.startsWith("ERR_SSL_") || code.startsWith("CERT_") ||
+        ["UNABLE_TO_VERIFY_LEAF_SIGNATURE", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN"].includes(code)) return "tls";
+    if (code === "ECONNREFUSED") return "refused";
+    if (code === "ETIMEDOUT" || (code.startsWith("UND_ERR_") && code.endsWith("_TIMEOUT"))) return "timeout";
+    if (["ECONNRESET", "EPIPE", "UND_ERR_SOCKET"].includes(code)) return "reset";
+  }
+  return undefined;
+}
+
+const networkAdvice = {
+  dns: "DNS lookup failed. Check name resolution in the environment running Skillhook.",
+  tls: "TLS verification failed. Check the clock and certificate chain.",
+  refused: "Connection refused. Check the service address and proxy.",
+  timeout: "The connection timed out. Check reachability and try again.",
+  reset: "The connection closed unexpectedly. Check the network or proxy.",
+};
+
+/** Only transport failures are eligible for existing idempotent network retries. */
+export function transportFailure(error: CloudHttpError): boolean {
+  return error.status === 0 && (error.code === "network" || Object.hasOwn(networkAdvice, error.code));
+}
+
 export class CloudHttpError extends Error {
   constructor(
     public readonly status: number,
@@ -70,10 +98,12 @@ export async function cloudRequest<T = unknown>(baseUrl: string, path: string, o
   } catch (error) {
     if (error instanceof CloudHttpError) throw error;
     const cause: unknown = signal.aborted ? signal.reason : error;
-    const raw = cause instanceof Error ? cause.message : String(cause);
-    const message = options.token ? raw.replaceAll(options.token, "[redacted]") : raw;
+    const stage = networkCause(cause);
+    if (stage) throw new CloudHttpError(0, stage, networkAdvice[stage]);
     const name = cause instanceof Error ? cause.name : "";
-    throw new CloudHttpError(0, name === "TimeoutError" ? "timeout" : name === "AbortError" ? "aborted" : "network", message);
+    if (name === "TimeoutError") throw new CloudHttpError(0, "timeout", networkAdvice.timeout);
+    if (name === "AbortError") throw new CloudHttpError(0, "aborted", "Request cancelled.");
+    throw new CloudHttpError(0, "network", "No response. Check network access in the environment running Skillhook.");
   }
   let parsed: unknown = undefined;
   if (text) {
@@ -87,9 +117,12 @@ export async function cloudRequest<T = unknown>(baseUrl: string, path: string, o
     const record = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
     const field = (...keys: string[]) => keys.map((key) => record[key]).find((value): value is string => typeof value === "string" && value !== "");
     const retryHeader = Number(response.headers.get("retry-after"));
-    const retryAfterMs = typeof record.retry_after_ms === "number" ? record.retry_after_ms : Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader * 1000 : undefined;
-    const requestId = field("request_id") ?? response.headers.get("x-request-id") ?? undefined;
-    throw new CloudHttpError(response.status, field("error", "code") ?? `http_${response.status}`, field("message", "detail", "error_description", "title") ?? `${response.status} ${response.statusText}`.trim(), retryAfterMs, typeof record.min_protocol_version === "number" ? record.min_protocol_version : undefined, requestId);
+    const delay = typeof record.retry_after_ms === "number" && record.retry_after_ms > 0 ? record.retry_after_ms : retryHeader * 1000;
+    const retryAfterMs = Number.isFinite(delay) && delay > 0 ? Math.min(Math.ceil(delay), 2_147_483_647) : undefined;
+    const identifier = field("request_id") ?? response.headers.get("x-request-id");
+    const requestId = identifier && /^[a-zA-Z0-9_-]{1,96}$/.test(identifier) && !identifier.includes(options.token ?? "\0") ? identifier : undefined;
+    const safe = (value: string) => options.token ? value.replaceAll(options.token, "[redacted]") : value;
+    throw new CloudHttpError(response.status, safe(field("error", "code") ?? `http_${response.status}`), safe(field("message", "detail", "error_description", "title") ?? `${response.status} ${response.statusText}`.trim()), retryAfterMs, typeof record.min_protocol_version === "number" ? record.min_protocol_version : undefined, requestId);
   }
   return { status: response.status, body: parsed as T, headers: response.headers };
 }

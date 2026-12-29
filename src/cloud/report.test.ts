@@ -201,3 +201,21 @@ describe("cloud report", () => {
     expect(new Set(fake.issues.map((issue) => issue.report_id)).size).toBe(3);
   });
 });
+
+it.each(["ENOTFOUND", "ECONNREFUSED", "ECONNRESET", "UND_ERR_SOCKET", "CERT_HAS_EXPIRED", "ETIMEDOUT"])("preserves the report id through a classified %s failure", async (code) => {
+  const fake = new FakeCloud();
+  fake.url = "https://cloud.example";
+  const seen: string[] = [];
+  const result = await reportIssue(pairedHome(fake), {}, { title: "Fake report", diagnostics: false }, {
+    backoffMs: () => 0,
+    fetchImpl: async (_url, init) => {
+      seen.push((JSON.parse(String(init?.body)) as { report_id: string }).report_id);
+      if (seen.length === 1) throw new TypeError("fetch failed", { cause: Object.assign(new Error("private"), { code }) });
+      return Response.json({ ok: true, issue_id: "iss_41", number: 41, url: "https://cloud.example/o/fake/issues/41", acknowledged: false });
+    },
+  });
+  expect(result.issue.number).toBe(41);
+  expect(seen).toHaveLength(2);
+  expect(seen[0]).toBeTruthy();
+  expect(seen[1]).toBe(seen[0]);
+});

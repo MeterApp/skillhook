@@ -1109,3 +1109,21 @@ describe("CloudLink", () => {
     expect(link.status().state).toBe("disconnected");
   });
 });
+
+it("does not let event bursts cancel Retry-After", async () => {
+  const fake = new FakeCloud();
+  fake.url = "https://cloud.example";
+  vi.spyOn(fake, "close").mockResolvedValue(undefined);
+  vi.spyOn(FakeCloud, "start").mockResolvedValueOnce(fake);
+  let calls = 0;
+  const { link } = await setup({ fetchImpl: async () => {
+    calls++;
+    return new Response("{}", { status: 429, headers: { "retry-after": "3" } });
+  } });
+  link.start();
+  await waitUntil(() => Boolean(link.status().retry_at));
+  expect(link.status().failure_stage).toBe("http_429");
+  for (let i = 0; i < 30; i++) link.wake();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(calls).toBe(1);
+});
