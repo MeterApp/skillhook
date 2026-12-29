@@ -36,6 +36,10 @@ export interface JobRecord {
   effort?: string;
   created_at: string;
   started_at?: string;
+  /** Last reported gate for a queued job. */
+  waiting_for?: keyof NonNullable<JobRecord["admission"]>["wait_ms"];
+  /** Machine-local durations, excluding provider preflight. */
+  admission?: { at: string; wait_ms: Partial<Record<"capacity" | "skill" | "thread" | "workspace" | "disk" | "paused" | "unobserved", number>> };
   finished_at?: string;
   duration_ms?: number;
   cwd?: string;

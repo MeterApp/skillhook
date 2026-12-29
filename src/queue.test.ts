@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { AGENT_DISK_MINIMUM, assertJobDisk, hasAgentDisk } from "./disk.js";
 import { capacityTarget } from "./capacity.js";
@@ -492,4 +492,45 @@ describe("JobQueue when the disk is full", () => {
     expect(warnings).toContainEqual(expect.objectContaining({ msg: "could not record job state", fields: expect.objectContaining({ job: job.id, fields: ["pid"] }) }));
     await queue.shutdown();
   });
+});
+
+it("admits independent prompt roots in pairs, preserving checkout and thread exclusion", async () => {
+  const paths = tempHome("skillhook-prompts-");
+  writeConfigFile(paths, { concurrency: 4 });
+  const config = loadConfig(paths);
+  const store = new JobStore(paths.jobsDir, { maxJobs: 100, dedupeWindowSeconds: 60 });
+  const release: (() => void)[] = [];
+  const queue = new JobQueue({ store, config, registry: new SkillRegistry(paths.skillsDir), secrets: () => ({}), logger: silentLogger,
+    diskCheck: async () => new Promise<void>((resolve) => { release.push(resolve); }) });
+  for (const dir of ["alpha", "beta", "gamma"]) mkdirSync(path.join(paths.home, dir, ".git"), { recursive: true });
+  mkdirSync(path.join(paths.home, "alpha", "sub"));
+  symlinkSync(path.join(paths.home, "alpha", "sub"), path.join(paths.home, "alias"), "junction");
+  const prompt = (dir: string) => createAdhocJob({ config, store }, {
+    skillMd: SHELL_SKILL.replace("adhoc-shell", "prompt"), project: dir, overrides: { cwd: path.join(paths.home, dir) }, payload: {},
+  }).job;
+  const a = prompt("alpha"), same = prompt("alias"), sameThread = prompt("gamma"), b = prompt("beta"), extra = prompt("gamma");
+  try {
+    for (const job of [a, a, same, { ...sameThread, thread_id: a.id }, b, extra]) queue.enqueue(job);
+    await vi.waitFor(() => expect(release).toHaveLength(2));
+    expect(queue.stats()).toMatchObject({ running_ids: [a.id, b.id], queued: 3 });
+    expect(queue.queueReport().blocked).toMatchObject({ thread: 1, skill: 2 });
+    const reported: string[] = [];
+    queue.events.on("job.updated", ({ data }) => { if (data.job.waiting_for) reported.push(data.job.waiting_for); });
+    queue.reportWaiting();
+    queue.reportWaiting();
+    expect(reported).toEqual(["skill", "thread", "skill"]);
+    queue.cancel(sameThread.id);
+    queue.cancel(extra.id);
+    release[0]!();
+    await vi.waitFor(() => expect(release).toHaveLength(3));
+    expect(store.get(same.id)?.admission?.wait_ms).toHaveProperty("skill");
+    release[1]!();
+    release[2]!();
+    await vi.waitFor(() => expect(queue.stats().running).toBe(0));
+    queue.enqueue(a);
+    expect(queue.stats().queued).toBe(0);
+  } finally {
+    for (const open of release) open();
+    await queue.shutdown();
+  }
 });
