@@ -27,6 +27,11 @@ const networkAdvice = {
   reset: "The connection closed unexpectedly. Check the network or proxy.",
 };
 
+/** Only transport failures are eligible for existing idempotent network retries. */
+export function transportFailure(error: CloudHttpError): boolean {
+  return error.status === 0 && (error.code === "network" || Object.hasOwn(networkAdvice, error.code));
+}
+
 export class CloudHttpError extends Error {
   constructor(
     public readonly status: number,

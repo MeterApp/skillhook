@@ -22,7 +22,7 @@ import { publicJob, type ServerState } from "../server.js";
 import { errorMessage, nowIso } from "../util.js";
 import { CommandError, createCommandDispatcher, type CommandDeps, type CommandDispatcher, type CommandHandler } from "./commands.js";
 import { CLOUD_TOKEN_ENV, cloudDisabledByEnv, isSecureCloudUrl, resolveCloudUrl, type CloudPolicy } from "./config.js";
-import { CloudHttpError, cloudRequest } from "./http.js";
+import { CloudHttpError, cloudRequest, transportFailure } from "./http.js";
 import { IngressIO, IngressThread } from "./ingress-io.js";
 import type { ManagedSkills } from "./managed.js";
 import { CommandLedger, Outbox } from "./outbox.js";
@@ -654,7 +654,7 @@ export class CloudLink {
           this.stableSince = 0;
           this.retryAt = Date.now() + delay;
           this.failureStage = error instanceof CloudHttpError
-            ? error.status ? "http_" + error.status : ["dns", "tls", "timeout", "refused", "reset"].includes(error.code) ? error.code : "network"
+            ? error.status ? "http_" + error.status : transportFailure(error) ? error.code : "protocol"
             : "protocol";
           this.lastFailure = this.failureStage;
         }
@@ -700,7 +700,7 @@ export class CloudLink {
         return error.retryAfterMs ?? this.backoffMs();
       }
       if (error.code === "aborted") return 0; // woken up: something new is pending
-      if (["network", "timeout", "dns", "tls", "refused", "reset"].includes(error.code)) {
+      if (transportFailure(error)) {
         this.failures++;
         this.setState(this.failures >= 3 ? "degraded" : this.state, "network", error.message);
         return this.backoffMs();
