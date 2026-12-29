@@ -4,6 +4,7 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- The `server was blocked` log line has `during`: up to three things the server was doing in that time (`job list`, `cloud event`, `schedules`, …) with the milliseconds each took. Work without a name is not counted.
 - The plugin's author is Skillhook, the product of Meter App Inc., in Claude Code, Codex, Cursor and Antigravity. Its setup skill uses the installed CLI for one-off commands, and the directory listing describes the hosted Skillhook Cloud server.
 - Windows runner checks and jobs can find Claude and Codex on a semicolon-separated PATH and run supported npm packages directly.
 

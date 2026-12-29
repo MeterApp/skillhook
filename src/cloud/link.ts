@@ -33,6 +33,7 @@ import { INGRESS_HEADER, SOCKET_HEADER, WorkSocket } from "./socket.js";
 import { threadedDriver } from "./socket-driver.js";
 import { buildSnapshot } from "./snapshot.js";
 import type { CapacitySnapshot } from "../capacity.js";
+import { syncWork } from "../sync-work.js";
 
 export interface CloudLinkDeps {
   paths: Paths;
@@ -365,6 +366,7 @@ export class CloudLink {
 
   /** Reads what the watched jobs wrote since last time and queues it as `job.output` (complete lines while the job runs). */
   private pumpWatches(): void {
+    using _work = syncWork("cloud log watch");
     const machineId = this.deps.config.cloud.machine_id;
     if (!machineId) return;
     const values = scrubValues(this.deps.fileSecrets(), this.deps.config.cloud);
@@ -467,6 +469,7 @@ export class CloudLink {
 
   /** Redacts and spools one bus event, when the link is active. */
   private spool(event: SkillhookEvent): void {
+    using _work = syncWork("cloud event");
     const cloud = this.deps.config.cloud;
     if (!cloud.enabled || !cloud.machine_id || cloudDisabledByEnv(this.env()) || !UPLOADED.has(event.type)) return;
     if (this.coalesced(event)) return;

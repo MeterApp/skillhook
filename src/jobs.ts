@@ -11,6 +11,7 @@ import type { JobAnswer, JobProgress, JobQuestion } from "./progress.js";
 import type { FailureKind, JobFailure } from "./runners/failure.js";
 import { jobOutcome, type JobOutcome, type JobResponse } from "./response.js";
 import { ensureDir, nowIso, readJsonFileOr, truncate, writeJsonFile } from "./util.js";
+import { syncWork } from "./sync-work.js";
 
 export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "timed_out" | "cancelled" | "interrupted";
 export const TERMINAL_STATUSES: JobStatus[] = ["succeeded", "failed", "timed_out", "cancelled", "interrupted"];
@@ -283,6 +284,7 @@ export class JobStore {
   }
 
   create(input: CreateJobInput): JobRecord {
+    using _work = syncWork("job create");
     const id = input.id ?? newJobId();
     const paths = this.pathsFor(id);
     mkdirSync(paths.dir, { recursive: true });
@@ -350,6 +352,7 @@ export class JobStore {
   }
 
   update(id: string, patch: Partial<JobRecord>): JobRecord {
+    using _work = syncWork("job update");
     const current = this.require(id);
     const next: JobRecord = { ...current, ...patch };
     if (typeof patch.result === "string") {
@@ -368,6 +371,7 @@ export class JobStore {
   }
 
   readArtifact(id: string, artifact: JobArtifact, maxBytes = 512 * 1024): string | undefined {
+    using _work = syncWork("job artifact read");
     const file = this.pathsFor(id)[artifact];
     if (!existsSync(file)) return undefined;
     const size = statSync(file).size;
@@ -414,6 +418,7 @@ export class JobStore {
 
   /** Newest first, with a cursor. Ids encode their creation time, so `since`/`until`/`after` are decided before a `job.json` is read. */
   listPage(filter: JobFilter = {}): JobPage {
+    using _work = syncWork("job list");
     const limit = Math.max(1, filter.limit ?? 50);
     const matches = jobMatcher(filter);
     const out: JobRecord[] = [];
@@ -445,6 +450,7 @@ export class JobStore {
 
   /** The ids (newest first) inside the filter's cursor and time bounds, compared at the whole seconds ids encode. */
   private idsWithin(filter: JobFilter, ids = this.ids()): string[] {
+    using _work = syncWork("job list");
     const since = wholeSecond(filter.since);
     const until = wholeSecond(filter.until);
     return ids.filter((id) => {
@@ -504,6 +510,7 @@ export class JobStore {
   }
 
   private saveDeliveries(): void {
+    using _work = syncWork("delivery index save");
     if (this.deliveries) writeJsonFile(this.deliveriesFile, this.deliveries);
   }
 
@@ -534,6 +541,7 @@ export class JobStore {
 
   /** Deletes the oldest finished jobs beyond `max_jobs`. Returns how many were removed. */
   prune(keep = this.options.maxJobs): number {
+    using _work = syncWork("job prune");
     const ids = this.ids();
     if (ids.length <= keep) return 0;
     // Creating a resume can prune its now-answered parent before answerJob links
