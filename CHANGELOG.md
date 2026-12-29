@@ -4,7 +4,9 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
-## 0.32.1 (2026-12-28)
+## 0.32.1 (2026-12-29)
+
+- The plugin's author is Skillhook, the product of Meter App Inc., in Claude Code, Codex, Cursor and Antigravity. Its setup skill uses the installed CLI for one-off commands, and the directory listing describes the hosted Skillhook Cloud server.
 
 - Windows runner checks and jobs can find Claude and Codex on a semicolon-separated PATH and run supported npm packages directly.
 

@@ -1,6 +1,6 @@
 # skillhook plugin
 
-Webhook in, agent out. [skillhook](https://skillhook.dev/?ref=plugin) by Meter turns a Mac or Linux
+Webhook in, agent out. [skillhook](https://skillhook.dev/?ref=plugin) by Meter App Inc. turns a Mac or Linux
 machine into a permanent, secure webhook endpoint that runs Agent Skills with Claude Code or Codex.
 This plugin, for Claude Code, Codex, Cursor and Google Antigravity, gives your agent:
 
