@@ -247,7 +247,7 @@ export class ReadinessCache {
         const previous = this.cached.get(key)?.readiness;
         this.cached.set(key, { readiness, at: Date.now() });
         this.pending.delete(key);
-        const changed = !previous || previous.ready !== readiness.ready || previous.authenticated !== readiness.authenticated || previous.found !== readiness.found;
+        const changed = !previous || previous.ready !== readiness.ready || previous.authenticated !== readiness.authenticated || previous.found !== readiness.found || previous.method !== readiness.method || previous.expired !== readiness.expired;
         if (this.deps.events && changed) {
           if (account) this.deps.events.emit("account.changed", { account: account.name, runner: account.runner, readiness, ...(previous ? { previous } : {}) });
           else this.deps.events.emit("runners.changed", { runner, readiness, previous });
