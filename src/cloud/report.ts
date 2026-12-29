@@ -15,7 +15,7 @@ import { baseRunEnv } from "../runners/env.js";
 import { sleep } from "../util.js";
 import { VERSION } from "../version.js";
 import { CLOUD_TOKEN_ENV, cloudDisabledByEnv, InsecureCloudUrlError, isSecureCloudUrl, resolveCloudUrl } from "./config.js";
-import { CloudHttpError, cloudRequest, type CloudResponse } from "./http.js";
+import { CloudHttpError, cloudRequest, transportFailure, type CloudResponse } from "./http.js";
 import { IssueDiagnosticsSchema, IssueReportRequestSchema, IssueReportResponseSchema, LIMITS, type IssueDiagnostics, type IssueReportRequest, type IssueReportResponse } from "./protocol.js";
 import { scrubSecrets, scrubValues } from "./redact.js";
 
@@ -166,7 +166,7 @@ export async function reportIssue(paths: Paths, env: NodeJS.ProcessEnv, input: I
 /** Network errors, timeouts and 5xx are retried after a pause, a 429 after the pause the cloud asks for when that is short, any other 4xx never. */
 function retryPause(error: CloudHttpError, attempt: number, backoff: (retry: number) => number): number | undefined {
   if (error.status === 429) return error.retryAfterMs !== undefined && error.retryAfterMs <= MAX_RATE_LIMIT_WAIT_MS ? error.retryAfterMs : undefined;
-  if (error.status >= 500 || error.code === "network" || error.code === "timeout") return backoff(attempt);
+  if (error.status >= 500 || transportFailure(error)) return backoff(attempt);
   return undefined;
 }
 
@@ -174,6 +174,9 @@ function describeFailure(error: CloudHttpError, url: string, attempts: number): 
   const said = `${error.code}: ${error.message}`;
   const tries = attempts > 1 ? ` after ${attempts} attempts` : "";
   if (error.code === "invalid_credentials") return `${CLOUD_TOKEN_ENV} is malformed (${error.message}); pair the machine again: skillhook cloud connect --code XXXX-XXXX --force`;
+  if (error.status === 407 || ((error.status === 401 || error.status === 403) && error.code === "http_" + error.status)) {
+    return "An intermediary may have blocked the report. Check proxy access before changing credentials.";
+  }
   switch (error.status) {
     case 0:
       return `Could not reach ${url}${tries}: ${error.message}`;

@@ -128,7 +128,15 @@ function modelFor(target: RunnerTarget, policy: { task?: boolean }, skill: Skill
   return policy.task ? { model: skill.config.model } : {};
 }
 
-/** The short lanes past the limit, one job each: `shell` jobs, `priority: high` skills, and jobs whose caller holds its request open. */
+type WaitReason = keyof NonNullable<JobRecord["admission"]>["wait_ms"];
+type QueueWait = { reported?: boolean; since: number; reason: WaitReason; durations: Partial<Record<WaitReason, number>> };
+
+function accountWait(wait: QueueWait, now: number): void {
+  wait.durations[wait.reason] = (wait.durations[wait.reason] ?? 0) + Math.max(0, now - wait.since);
+  wait.since = now;
+}
+
+/** Short lanes for shell jobs, priority skills and waiting callers. */
 type Lane = "shell" | "priority" | "awaited";
 
 interface Running {
@@ -176,6 +184,7 @@ const WAIT_GRACE_MS = 30_000;
 export class JobQueue extends EventEmitter {
   private readonly resources = new ResourceMonitor();
   private queued: JobRecord[] = [];
+  private readonly waits = new Map<string, QueueWait>();
   private running = new Map<string, Running>();
   /** The account each job was given (by job id), so concurrent picks spread out; cleared when the job finishes. */
   private accountOf = new Map<string, string>();
@@ -203,7 +212,12 @@ export class JobQueue extends EventEmitter {
   }
 
   enqueue(job: JobRecord): void {
+    if (this.running.has(job.id) || this.waits.has(job.id) || job.status !== "queued") return;
+    // A repeated notification can retain the original pre-start object.
+    if (this.deps.store.get(job.id)?.status !== "queued") return;
     this.queued.push(job);
+    const now = Date.now();
+    this.waits.set(job.id, { reason: this.dispatchPaused ? "paused" : "unobserved", since: now, durations: { unobserved: Math.max(0, now - Date.parse(job.created_at)) } });
     this.deps.logger.info("job queued", { job: job.id, skill: job.skill, runner: job.runner, position: this.queued.length });
     this.events.emit("job.queued", { job });
     this.scheduleDispatch();
@@ -276,6 +290,8 @@ export class JobQueue extends EventEmitter {
       const updated = this.deps.store.update(id, { status: "cancelled", finished_at: nowIso(), error: "cancelled before it started", outcome: "failed" });
       const [job] = this.queued.splice(queuedIndex, 1);
       this.diskWaits.delete(id);
+      this.waits.delete(id);
+      if (this.queued.length) this.scheduleDispatch();
       this.deps.logger.info("job cancelled", { job: id, skill: job?.skill });
       this.events.emit("job.cancelled", { job: updated, state: "queued" });
       this.emit("finished", updated);
@@ -342,6 +358,7 @@ export class JobQueue extends EventEmitter {
   /** Stops starting new jobs and waits up to `timeoutMs` for the running ones to finish on their own; returns how many are still running. */
   async drain(timeoutMs: number): Promise<number> {
     this.dispatchPaused = true;
+    for (const job of this.queued) this.blocked(job, "paused");
     const deadline = Date.now() + timeoutMs;
     while (this.running.size > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
     return this.running.size;
@@ -401,6 +418,41 @@ export class JobQueue extends EventEmitter {
     } catch { return undefined; }
   }
 
+  private blocked(job: JobRecord, reason: WaitReason): void {
+    const wait = this.waits.get(job.id);
+    if (wait && wait.reason !== reason) {
+      accountWait(wait, Date.now());
+      wait.reason = reason;
+      wait.reported = false;
+    }
+  }
+
+  // Report transitions on the snapshot cadence, never once per scheduling pass. Each event stays
+  // attached to the job so the cloud can apply its ordinary visibility policy. Bound backlog work.
+  reportWaiting(): void {
+    let budget = 20;
+    for (const queued of this.queued) {
+      const wait = this.waits.get(queued.id);
+      if (!wait || wait.reported) continue;
+      if (!budget--) break;
+      const job = this.deps.store.get(queued.id);
+      if (!job || job.status !== "queued") continue;
+      this.events.emit("job.updated", { job: { ...job, waiting_for: wait.reason }, fields: ["waiting_for"] });
+      wait.reported = true;
+    }
+  }
+
+  queueReport() {
+    const blocked: Partial<Record<WaitReason, number>> = {};
+    let oldest_ms = 0;
+    for (const job of this.queued) {
+      const reason = this.waits.get(job.id)?.reason ?? "unobserved";
+      blocked[reason] = (blocked[reason] ?? 0) + 1;
+      oldest_ms = Math.max(oldest_ms, Date.now() - Date.parse(job.created_at));
+    }
+    return { blocked, oldest_ms, limit: this.limit, queued: this.queued.length, running: this.running.size };
+  }
+
   private tick(): void {
     if (this.stopping || this.dispatchPaused || !this.queued.length) return;
     const opening = this.opening();
@@ -422,19 +474,42 @@ export class JobQueue extends EventEmitter {
     const isHigh = (job: JobRecord): boolean => !job.adhoc && skillOf(job)?.config.priority === "high";
     // `priority: high` first; within each priority, fresh work and replays alternate.
     const turns = [true, false].flatMap((high) => [!this.lastStartedWasReplay, this.lastStartedWasReplay].map((replay) => ({ high, replay })));
+    // Only the built-in, project-bound prompt can borrow a second normal slot.
+    // Require two known independent Git checkouts. Keep named/pool seats and
+    // installed skill policies serialized just as before.
+    const prompts = running.filter((r) => r.job.skill === "prompt");
+    const independent = (j: JobRecord) => j.adhoc && j.project && j.skill === "prompt" && !j.pool_seat && !j.account_requested;
+    const preceding = new Set<string>();
+    const followers = new Set<string>();
+    for (const queued of this.queued) {
+      const thread = queued.thread_id ?? queued.id;
+      if (preceding.has(thread)) followers.add(queued.id);
+      preceding.add(thread);
+    }
     for (const { high, replay } of turns) {
       for (const [index, job] of this.queued.entries()) {
         if ((job.trigger === "replay") !== replay || isHigh(job) !== high) continue;
         const lane = opening(job, high);
-        if (!lane) continue;
+        if (!lane) { this.blocked(job, "capacity"); continue; }
+        if (followers.has(job.id) || running.some((r) => (r.job.thread_id ?? r.job.id) === (job.thread_id ?? job.id))) {
+          this.blocked(job, "thread");
+          continue;
+        }
         const skill = skillOf(job);
-        const limit = skill?.config.concurrency ?? 1;
-        if ((counts.get(job.skill) ?? 0) >= limit) continue;
+        const parallel = !skill && lane === "slot" && independent(job) && prompts.length === 1 &&
+          prompts.every((r) => independent(r.job) && r.workspace?.exclusive && existsSync(path.join(r.workspace.key, ".git")));
+        const limit = skill?.config.concurrency ?? (parallel ? 2 : 1);
+        if ((counts.get(job.skill) ?? 0) >= limit) { this.blocked(job, "skill"); continue; }
         const key = job.adhoc ? job.id : JSON.stringify([job.skill, job.cwd]);
         if (!workspaces.has(key)) workspaces.set(key, this.workspaceFor(job, job.adhoc ? undefined : skill));
         const workspace = workspaces.get(key);
-        if (workspace && running.some((r) => r.workspace?.key === workspace.key && (workspace.exclusive || r.workspace.exclusive))) continue;
-        if (job.runner !== "shell" && this.waitsForDisk(job, workspace?.cwd ?? job.cwd)) continue;
+        if ((parallel && (!workspace?.exclusive || !existsSync(path.join(workspace.key, ".git")) ||
+              prompts.some((r) => r.workspace && (r.workspace.key.startsWith(workspace.key + path.sep) || workspace.key.startsWith(r.workspace.key + path.sep))))) ||
+            (workspace && running.some((r) => r.workspace?.key === workspace.key && (workspace.exclusive || r.workspace.exclusive)))) {
+          this.blocked(job, "workspace");
+          continue;
+        }
+        if (job.runner !== "shell" && this.waitsForDisk(job, workspace?.cwd ?? job.cwd)) { this.blocked(job, "disk"); continue; }
         this.queued.splice(index, 1);
         this.lastStartedWasReplay = replay;
         void this.execute(job, workspace, lane === "slot" ? undefined : lane).catch((error: unknown) => {
@@ -816,6 +891,15 @@ export class JobQueue extends EventEmitter {
     const running: Running = { job: workspace ? { ...job, cwd: workspace.cwd } : job, workspace, cancelled: false, timedOut: false, progressOffset: 0, pastLimit: lane !== undefined, lane };
     this.running.set(job.id, running);
     this.ensureWatcher();
+    const wait = this.waits.get(job.id);
+    this.waits.delete(job.id);
+    if (wait) {
+      const now = Date.now();
+      accountWait(wait, now);
+      const admission = { at: new Date(now).toISOString(), wait_ms: wait.durations };
+      running.job = { ...running.job, admission };
+      store.update(job.id, { admission });
+    }
 
     let skill: Skill | undefined;
     try {

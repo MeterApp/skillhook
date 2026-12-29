@@ -1,6 +1,6 @@
 import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
-import { CloudApiError, fleetClient, MeSchema } from "./api.js";
+import { describeApiFailure, CloudApiError, fleetClient, MeSchema } from "./api.js";
 import { CloudHttpError, cloudRequest } from "./http.js";
 
 // Placeholder values: nothing here is a real credential.
@@ -72,7 +72,7 @@ describe("cloudRequest", () => {
 
   it("normalizes and redacts errors from the response body, too", async () => {
     const reply: typeof fetch = async () => new Response(new ReadableStream({ start(controller) { controller.error(new TypeError(`body refused Bearer ${KEY}`)); } }));
-    expect(await failure(cloudRequest("https://cloud.example", "/api/v1/me", { token: KEY, fetchImpl: reply }))).toMatchObject({ status: 0, code: "network", message: "body refused Bearer [redacted]" });
+    expect(await failure(cloudRequest("https://cloud.example", "/api/v1/me", { token: KEY, fetchImpl: reply }))).toMatchObject({ status: 0, code: "network", message: expect.stringMatching(/^No response/) });
   });
 
   it("times out an empty-chunk flood even when cancellation never settles", async () => {
@@ -105,7 +105,8 @@ describe("cloudRequest", () => {
       throw new TypeError(`invalid header value: ${String((init?.headers as Record<string, string>).authorization)}`);
     };
     const quoted = await failure(cloudRequest("http://127.0.0.1:1", "/api/v1/me", { method: "GET", token: KEY, fetchImpl: quoting }));
-    expect(quoted.message).toBe("invalid header value: Bearer [redacted]");
+    expect(quoted.message).toMatch(/^No response/);
+    expect(quoted.message).not.toContain(KEY);
   });
 });
 
@@ -147,4 +148,25 @@ describe("fleetClient", () => {
     expect(refusal(() => fleetClient({ SKILLHOOK_NO_CLOUD: "1" }, {}, { key: KEY, url: undefined }))).toMatchObject({ code: "disabled" });
     expect(refusal(() => fleetClient({ SKILLHOOK_CLOUD_URL: "http://cloud.example" }, {}, { key: KEY, url: undefined }))).toMatchObject({ code: "insecure_url" });
   });
+});
+
+it.each([["ENOTFOUND", "dns"], ["EAI_AGAIN", "dns"], ["CERT_HAS_EXPIRED", "tls"], ["ECONNREFUSED", "refused"], ["UND_ERR_CONNECT_TIMEOUT", "timeout"], ["ECONNRESET", "reset"], ["OTHER", "network"]])("classifies %s for anonymous and signed reads without printing nested causes", async (code, stage) => {
+  for (const token of [undefined, KEY]) {
+    const fetchImpl = async (): Promise<Response> => { throw new TypeError("fetch failed", { cause: Object.assign(new Error("private cause"), { code }) }); };
+    const error = await failure(cloudRequest("https://cloud.example", "/api/v1/me", { method: "GET", token, fetchImpl }));
+    expect(error.code).toBe(stage);
+    expect(error.message).not.toMatch(/private cause|shc_|login/i);
+  }
+});
+
+it("only suggests sign-in for a Cloud identity failure and keeps retry advice separate", async () => {
+  const url = "https://cloud.example";
+  const describe = (status: number, code: string) => describeApiFailure(new CloudHttpError(status, code, "blocked", 3000), url);
+  for (const [status, code] of [[0, "dns"], [401, "http_401"], [403, "http_403"], [407, "proxy"]] as const) expect(describe(status, code)).not.toMatch(/login|log in/i);
+  expect(describe(401, "invalid_token")).toContain("Log in");
+  expect(describe(429, "rate_limited")).toContain("3 seconds");
+  const error = await failure(cloudRequest(url, "/api/v1/me", { token: KEY, fetchImpl: async () =>
+    Response.json({ code: KEY, message: KEY, request_id: KEY, retry_after_ms: -1 }, { status: 429, headers: { "retry-after": "2" } }) }));
+  expect(error.retryAfterMs).toBe(2000);
+  expect(describeApiFailure(error, url)).not.toContain(KEY);
 });

@@ -19,6 +19,7 @@ import type { CapacitySnapshot } from "../capacity.js";
 export interface SnapshotDeps {
   config: Config;
   capacity?: CapacitySnapshot;
+  diagnostics?: object;
   /** The skillhook home, so a checkout under `<home>/repos` is named `owner/repo` (`projects[].name`). */
   home?: string;
   secrets: () => Secrets;
@@ -41,7 +42,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<Snapshot> {
     const query = { since: parseSince("24h"), limit: 2000 };
     const jobs = await deps.store.recent(query);
     const deliveries = deps.deliveryLog?.list(query).deliveries ?? [];
-    stats = computeStats({ jobs, deliveries, since: query.since }) as unknown as Record<string, unknown>;
+    stats = { ...computeStats({ jobs, deliveries, since: query.since }), phases: phaseStats(jobs), prompt_phases: phaseStats(jobs.filter((job) => job.adhoc && job.project && job.skill === "prompt")), diagnostics: deps.diagnostics };
   } catch {
     stats = undefined;
   }
@@ -63,4 +64,34 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<Snapshot> {
     ...(deps.managed ? { managed: deps.managed.status() } : {}),
   };
   return scrubSecrets(snapshot, scrubValues(deps.fileSecrets(), deps.config.cloud));
+}
+
+/** Bounded, non-cumulative millisecond buckets. Older agents/jobs are missing, never zero. */
+export function phaseStats(jobs: import("../jobs.js").JobRecord[]) {
+  const bounds = [1000, 5000, 30000, 60000, 300000, 1800000, 7200000];
+  const buckets = () => Array<number>(bounds.length + 1).fill(0);
+  const queue = buckets(), preflight = buckets(), run = buckets();
+  const add = (samples: number[], ms: number) => {
+    if (!Number.isFinite(ms) || ms < 0) return;
+    const i = bounds.filter((b) => ms > b).length;
+    samples[i] = (samples[i] ?? 0) + 1;
+  };
+  let started = 0, long = 0, covered = 0, failed = 0;
+  const wait_ms: Record<string, number> = {};
+  for (const job of jobs) {
+    if (job.status === "failed") failed++;
+    if (!job.started_at) continue;
+    started++;
+    const start = Date.parse(job.started_at), created = Date.parse(job.created_at);
+    const elapsed = start - created;
+    if (elapsed > 30000) long++;
+    if (job.finished_at) add(run, Date.parse(job.finished_at) - start);
+    if (!job.admission) continue;
+    const admitted = Date.parse(job.admission.at);
+    add(queue, admitted - created);
+    add(preflight, start - admitted);
+    for (const [reason, ms] of Object.entries(job.admission.wait_ms)) wait_ms[reason] = (wait_ms[reason] ?? 0) + ms;
+    if (elapsed > 30000 && (job.admission.wait_ms.unobserved ?? 0) <= elapsed * 0.05) covered++;
+  }
+  return { sampled: jobs.length, started, failed, long, covered, bounds_ms: bounds, queue, preflight, run, wait_ms };
 }

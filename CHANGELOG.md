@@ -4,6 +4,9 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- Cloud status identifies DNS, TLS, connection and proxy failures, shows retry times and queue pressure, and honors rate limits during local event bursts.
+- Project prompts can use two normal slots in separate Git worktrees. Prompts sharing a thread or checkout stay serialized. Job records and daily snapshots report time spent waiting for admission.
+
 - The plugin's author is Skillhook, the product of Meter App Inc., in Claude Code, Codex, Cursor and Antigravity. Its setup skill uses the installed CLI for one-off commands, and the directory listing describes the hosted Skillhook Cloud server.
 - Windows runner checks and jobs can find Claude and Codex on a semicolon-separated PATH and run supported npm packages directly.
 

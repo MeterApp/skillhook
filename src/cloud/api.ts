@@ -167,7 +167,12 @@ export function loginCommand(url: string): string {
 /** A refused key says to log in again, a missing scope says which, an unreachable cloud where it was looked for. */
 export function describeApiFailure(error: CloudHttpError, url: string, method: "GET" | "POST" = "GET"): string {
   const said = `${error.code}: ${error.message}${error.requestId ? ` (request ${error.requestId})` : ""}`;
-  if (error.status === 0) return `Could not reach ${url} (${error.message}). If the cloud moved: skillhook cloud login --url https://<its address>`;
+  if (error.code === "invalid_credentials") return "Invalid local credential format. Check the configured key.";
+  if (error.status === 407) return "The proxy requires authentication. Check the proxy used by this environment.";
+  if (error.status === 429) return "Cloud rate limit reached. " + (error.retryAfterMs ? "Try again in " + Math.ceil(error.retryAfterMs / 1000) + " seconds." : "Try again later.") + " " + said;
+  if (error.status === 0) return `Could not reach ${url} (${error.code}). ${error.message}`;
+  if ((error.status === 403 || error.status === 401) && error.code === `http_${error.status}`)
+    return `An intermediary may have blocked the request to ${url} (${error.status}). Check the proxy or firewall. Authentication is unconfirmed.`;
   if (error.status === 401) return `${url} refused the API key (${said}). Log in again: ${loginCommand(url)}`;
   // A read needs fleet:read; a tool the cloud refused names the scope it needs (and what the key has).
   if (error.status === 403 && method === "GET") return `The API key is not allowed to read this (${said}); it needs the fleet:read scope. Log in again with read access: ${loginCommand(url)}`;
