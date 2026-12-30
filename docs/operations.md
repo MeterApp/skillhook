@@ -235,7 +235,7 @@ Once the cause is fixed (a secret pasted, a filter corrected, a skill installed)
 | `defaults.effort` | unset | Effort for skills that do not set one. |
 | `defaults.timeout_seconds` | `900` | Timeout for skills that do not set one. |
 | `defaults.cwd` | unset | Working directory for skills that do not set one (else the skill directory). |
-| `concurrency` | `2` | Maximum jobs running at once across all skills. |
+| `concurrency` | `2` | Maximum jobs running at once across all skills, apart from three short lanes. See [host capacity](#host-capacity). |
 | `concurrency_mode` | `"adaptive"` | While serving, reduce new job starts when the host is busy. Use `"fixed"` for a constant limit. See [host capacity](#host-capacity). |
 | `resource_tracing` | `"processes"` | Sample each job on macOS and Linux. Use `"directory"` to measure disk changes too or `"off"` to disable for new jobs. Set locally. |
 | `resource_worktrees` | unset | Optional map from a short, public label to a local directory containing worktrees. Requires directory tracing. |
@@ -328,15 +328,21 @@ late event-loop timer. Missing readings are ignored. The strongest constraint se
 Load and CPU use never take more than half the ceiling. They count every process on the host, so CI and
 builds raise them while agents mostly wait on the network. Fractions round up. A reduction never interrupts a running job. New work stays queued until there
 is room. The daemon adds back at most one slot every 15 seconds and wakes queued work as slots
-return. While the limit is reduced, one `shell` job at a time may still start beyond it, up to
-`concurrency`, so relays and host guards keep running behind long agent jobs. If that job falls
-back to an agent runner, it waits until the agent fits. Per-skill concurrency, workspace locks and restart drains still apply. Background account
+return. When every slot is taken, three short lanes stay open beyond the limit and beyond
+`concurrency`, one job in each. One takes a `shell` job, so relays and host guards keep running
+behind long agent jobs; if that job falls back to an agent runner, it waits until the agent fits.
+One takes an agent job of a skill with [`priority: high`](skills.md#the-skillhook-block).
+The last takes a job whose caller holds its request open (`?wait=`), because a late answer is of
+no use to that caller. So up to `concurrency` + 3 jobs can run. Per-skill concurrency, workspace locks and restart drains still apply. Background account
 and health sweeps also limit their parallel CLI probes while the job limit is reduced.
 
 Check `skillhook health --json` for the **job capacity** row, or read `queue.capacity` on the local
 `GET /health` endpoint. The daemon logs limit changes. To return to fixed concurrency without a
 restart, run `skillhook config set concurrency_mode fixed`. To restore adaptive behavior, run
 `skillhook config set concurrency_mode adaptive`. Other processes and CI workers keep their own limits.
+
+On macOS and Linux a job, with everything it starts, runs five nice steps below the server, so the server gets the
+processor first. CI runners on the same machine do not: give their service `Nice` 10 (launchd) or `Nice=10` (systemd).
 
 ## Doctor
 
@@ -348,7 +354,7 @@ restart, run `skillhook config set concurrency_mode fixed`. To restore adaptive 
 | `disk` | under 85% used and at least 20 GiB free | at least 85% used | at least 90% used or under 20 GiB free (`skip` when it cannot be read) |
 | `memory` (macOS, Linux) | the swap in use, beside the RAM, and the three processes holding the most memory | swap of 20 % of the RAM or more (and over 2 GiB); on Linux half the swap; on macOS less than 20 % free (`kern.memorystatus_level`) | swap of 40 % of the RAM or more; on Linux 90 % of the swap or less than 5 % of memory available; on macOS less than 10 % free. The host pages, which stalls the server and every job; the hint names the usual fix (restart the process holding the most, such as a system daemon that grew for days). macOS adds swap as it needs it, so only Linux is judged by how full the swap is |
 | `job capacity` (inside `serve`) | configured concurrency available | temporary reduction under host pressure or gradual recovery | — |
-| `responsiveness` (inside `serve`) | the server's event loop never waited 2 s or more in the last hour | stalls shorter than 10 s | a stall of 10 s or more: webhooks waited longer than senders such as GitHub wait, and schedules fired late. Each stall is also a `server was blocked` line in the log. Skillhook Cloud raises a `health_failing` alert on it |
+| `responsiveness` (inside `serve`) | the server's event loop never waited 2 s or more in the last hour | stalls shorter than 10 s | a stall of 10 s or more: webhooks waited longer than senders such as GitHub wait, and schedules fired late. Each stall is also a `server was blocked` line in the log. Its `cpu_ms` is the CPU time skillhook used meanwhile: far below `ms`, skillhook was waiting for the machine; near it, skillhook was computing. Skillhook Cloud raises a `health_failing` alert on it |
 | `version` | this is the latest skillhook | a newer version is on npm (hint: `skillhook update --install`) | (`skip` when the check is disabled or the registry does not answer) |
 | `home` / `config` | home exists and `skillhook.json` parses (or defaults apply) | | home missing; invalid config |
 | `secrets` | `.env` has mode 600 | `.env` missing or another mode | |
@@ -437,7 +443,9 @@ Jobs run only while the machine is awake. On a desktop Mac disable sleep (`sudo 
 
 ## Upgrading and removing
 
-skillhook keeps itself current. At most once an hour it asks the npm registry whether a newer version exists, in a detached process that a command starts (any command, from a person, a script, an agent or an MCP host; none of them waits) or that `skillhook serve` starts on its hourly check, and caches the answer in `<home>/update-check.json`. With `auto_update` on (the default), the same process installs the newer version with the package manager that installed skillhook (npm into the same global prefix, pnpm, bun, yarn or Volta), one install at a time, the output in `<home>/logs/update.log`; a version that fails is tried again after a day. The next command runs the new version, and the background service restarts on the next idle update check. On a busy machine it pauses dispatch for at most 30 seconds once every 15 minutes to let short jobs finish. If active jobs outlast that bound it resumes dispatch and keeps checking for idle every minute. A continuously busy machine may need a planned graceful restart. Automatic updating it never terminates them for an automatic update (it is started again by launchd or systemd; a `skillhook serve` run by hand only logs that a restart would pick it up). At a terminal skillhook says once that it updated itself.
+skillhook keeps itself current. At most once an hour it asks the npm registry whether a newer version exists, in a detached process that a command starts (any command, from a person, a script, an agent or an MCP host; none of them waits) or that `skillhook serve` starts on its hourly check, and caches the answer in `<home>/update-check.json`. With `auto_update` on (the default), the same process installs the newer version with the package manager that installed skillhook (npm into the same global prefix, pnpm, bun, yarn or Volta), one install at a time, the output in `<home>/logs/update.log`; a version that fails is tried again after a day. The next command runs the new version, and the background service restarts on the next idle update check. On a busy machine it pauses dispatch for at most 30 seconds once every 15 minutes to let short jobs finish. If active jobs outlast that bound it resumes dispatch and keeps checking for idle every minute. After an hour of this, and every two hours from then on, one attempt pauses dispatch for up to ten minutes, so a machine that is never idle updates too. A machine whose jobs all run longer than that may still need a planned graceful restart (`POST /control/restart`). Automatic updating it never terminates them for an automatic update (it is started again by launchd or systemd; a `skillhook serve` run by hand only logs that a restart would pick it up). At a terminal skillhook says once that it updated itself.
+
+When a newer version is installed, even with automatic updates off, the server checks whether it can read this home's configuration. If the check fails, look for `restart compatibility` in health and the error in the local server log. Fix the configuration before restarting. After a Homebrew upgrade removes a running server's Node executable, new job helpers and version checks can use the same formula's `opt` link.
 
 With `"auto_update": false`, or for a copy skillhook cannot replace itself (a source checkout, an `npx` cache, a project's dependency, a global directory your user cannot write), a newer version is mentioned on stderr after the next interactive command (never with `--json`, never in CI), as a `version` warning in `doctor`, as an `update available` line in the server log, and in the MCP `skillhook_status` tool.
 
@@ -550,6 +558,8 @@ Right after `expose`, Tailscale may still be issuing the certificate: wait a min
 
 The cloud refused the machine token: it was revoked on the dashboard, or the machine was disabled there. The link waits for the configuration or the token to change; pair again with a new code (`skillhook cloud connect --code … --force`) or stop it (`skillhook cloud disconnect`). `upgrade_required` means the cloud needs a newer skillhook (`skillhook update --install`). `skillhook cloud status` shows the last error.
 
+A `403` that Skillhook Cloud did not write itself (a firewall or proxy in front of it) is reported as `network` instead, and the link keeps retrying: the machine is not disabled and needs no new pairing.
+
 ### A job says `WAITING FOR A PERSON`
 
 The agent asked a question (`skillhook jobs show <id>` prints it) or finished with outcome `needs_human`. `skillhook jobs answer <id> "<answer>"` delivers the answer: to the running agent when it is still waiting, otherwise as a new job that continues the session. `skillhook jobs list --waiting` lists everything waiting.
@@ -566,7 +576,7 @@ Fallback runners also accept targets such as `{ runner: codex, model: gpt-6.1-so
 
 ### Recovery queue fairness and shared working directories
 
-The server alternates eligible fresh work and replays when both are waiting,
+Skills with `priority: high` go first. Within each priority, the server alternates eligible fresh work and replays when both are waiting,
 keeping FIFO within each class. One replay may precede a fresh arrival, but a
 recovery batch cannot monopolize subsequent slots; a continuous fresh stream
 cannot starve replays. Running jobs are never preempted. Skill concurrency,
@@ -634,8 +644,12 @@ and is refused after 60 minutes. The log says when a wait starts and ends. A ser
 restart keeps the job and starts the 60 minutes again. Shell jobs never wait. A job that
 already left the queue (a fallback or a retry) is refused at once.
 
-A failed
-or unavailable measurement fails the job before spawning, with a replay hint.
+If the disk fills while saving the running state, the job fails before its command starts.
+If the final write runs out of space, the server keeps the slot and retries saving the
+outcome every 15 seconds. It does not run the command again. Until the write succeeds
+the final result exists only in memory. Let the server keep running while freeing space.
+
+A failed or unavailable measurement fails the job before spawning, with a replay hint.
 Low-space failures name bounded size measurements of Skillhook workspaces, jobs
 and logs; a scan that exceeds its deadline is explicitly unmeasured. The health
 report warns at 85% usage and fails at 90% or below the agent headroom floor.

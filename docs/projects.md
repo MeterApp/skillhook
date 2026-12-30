@@ -150,7 +150,7 @@ Exactly one of these says what runs:
 | `skill` | `@name` or path | A skill declared under [`skills:`](#the-repositorys-skills-skills) as `"@name"`, or a directory containing a `SKILL.md` (or the path of the file), relative to the repository. The SKILL.md's frontmatter, body, `allowed-tools` and reference files are used exactly as for a skill in `~/.skillhook/skills`. |
 | `prompt` | string | The body of an agent run, with the same `{{placeholders}}` as a SKILL.md body (`{{payload.x}}`, `{{job_dir}}`, …). |
 
-Everything else is the [`skillhook:` block](skills.md#the-skillhook-block) of a SKILL.md, key for key: `description`, `runner`, `model`, `effort`, `cwd`, `timeout_seconds`, `auth`, `when`, `env`, `concurrency`, `dedupe`, `claude`, `codex`, `shell`, `enabled`, `schedule`, `webhook`. Two defaults differ from a skill directory:
+Everything else is the [`skillhook:` block](skills.md#the-skillhook-block) of a SKILL.md, key for key: `description`, `runner`, `model`, `effort`, `cwd`, `timeout_seconds`, `auth`, `when`, `env`, `concurrency`, `priority`, `dedupe`, `claude`, `codex`, `shell`, `enabled`, `schedule`, `webhook`. Two defaults differ from a skill directory:
 
 - `cwd` defaults to the repository (the directory containing `skillhook.yaml`), not the skill directory. A relative `cwd` is resolved against the repository; `~` and absolute paths work as usual. `defaults.cwd` from `skillhook.json` does not apply to hooks.
 - The default secret variable is derived from the **hook** name: `SKILLHOOK_SECRET_<HOOK>`.
@@ -256,6 +256,7 @@ Precedence and reloads:
 
 - Routing order is `~/.skillhook/skills` first, then linked repositories in the order of `projects`. A name that is already taken is reported (`hook "deploy" in …/skillhook.yaml is shadowed by …`) by `skills list`, `skills validate`, `doctor` and the server log, and that later definition is not served. Rename one of them.
 - The server re-reads `projects` when `skillhook.json` changes, and a repository's hooks when its `skillhook.yaml` or a referenced `SKILL.md` changes. `git pull` on the repository is enough to deploy a hook change.
+- A `skillhook.yaml` that stops loading (a syntax error, an unknown key, two merges that each passed alone) does not take the repository's hooks down: the running server keeps serving the last version that loaded, whole, until the file loads again. `skills list`, the `project` health check and the server's `GET /skills` name the error meanwhile. That version is kept in memory, so a server started while the file is broken serves none of its hooks. Deleting the file, or unlinking the repository, still stops them at once. To stop a hook in a hurry, check that the edit loads (`skillhook projects check`).
 - A repository that has moved or lost its file shows as an error in the same places; `unlink` it or restore the file.
 
 Several machines can link the same repository; each has its own URL, secrets and job history, and all serve the same hooks. A hook that must run on only one machine can be disabled elsewhere with a machine-local skill of the same name in `~/.skillhook/skills` (`enabled: false`), which shadows it.

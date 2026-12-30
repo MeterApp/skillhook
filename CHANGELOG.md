@@ -5,6 +5,38 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 ## Unreleased
 
 - High host load alone now leaves half the job slots open instead of cutting to a quarter or to one. Builds and CI raise the load average while agents mostly wait on the network. Server stalls and low memory still cut to one slot.
+
+## 0.32.1 (2026-12-29)
+
+- Cloud status identifies DNS, TLS, connection and proxy failures, shows retry times and queue pressure, and honors rate limits during local event bursts.
+- Project prompts can use two normal slots in separate Git worktrees. Prompts sharing a thread or checkout stay serialized. Job records and daily snapshots report time spent waiting for admission.
+
+- The plugin's author is Skillhook, the product of Meter App Inc., in Claude Code, Codex, Cursor and Antigravity. Its setup skill uses the installed CLI for one-off commands, and the directory listing describes the hosted Skillhook Cloud server.
+
+- Windows runner checks and jobs can find Claude and Codex on a semicolon-separated PATH and run supported npm packages directly.
+
+- A full disk during a job start or finish no longer takes down the server. The queue retries saving a finished job without repeating its work, and cleans up partial JSON writes.
+
+## 0.32.0 (2026-12-27)
+
+- After Homebrew removes a running server's Node binary, job helpers and update checks can use the current binary from the same formula. The server now checks a newer installation against the current configuration even with automatic updates off. Health reports a rejection before a manual restart.
+- On macOS and Linux, jobs and everything they start run at a lower processor priority (nice 5) than the skillhook server. On a busy machine the server gets the processor first, so webhooks wait less.
+- New skill setting `priority: high`: jobs of that skill start before everything else in the queue, and one at a time starts even when every slot is taken. Use it for work a person waits on, such as customer email, on a machine whose long agent runs can hold the queue for hours.
+- Short jobs no longer wait behind a queue full of long agent runs. When every slot is taken, one `shell` job at a time still starts, also at the full `concurrency` and not only under a reduced limit, and so does one job whose caller holds its request open with `?wait=`. Before, eight agent runs could hold webhook relays, health checks and a 20-second answer to CI for an hour.
+- Listing jobs over the admin API (`GET /jobs`, `GET /stats`) no longer stops the server while it reads the job folders. With 10,000 kept jobs, one request for a skill that runs rarely held up webhooks and schedules for seconds.
+
+## 0.31.3 (2026-12-26)
+
+- A mistake in a repository's `skillhook.yaml` no longer stops all of its hooks. The running server keeps serving the last version that loaded and reports the error until the file is fixed. Before, every webhook of that repository got `404 unknown_skill`, including the one that pulls the fix.
+- A busy server now gets to restart onto an installed update. The automatic restart waited 30 seconds for running jobs, every 15 minutes, so a machine whose jobs all run for minutes stayed on the old version. After an hour, and then every two hours, it now holds new jobs for up to ten minutes. Running jobs are never stopped for it.
+- The cloud link no longer reports `machine_disabled` when a firewall or proxy in front of Skillhook Cloud refuses a request with `403`. It reports `network`, retries with its usual backoff and does not count each attempt as a new session (`link.started`).
+- The `server was blocked` log line has `cpu_ms`, the CPU time skillhook used during the stall. Far below `ms`, the server was waiting for the machine; near it, skillhook was computing.
+- On macOS, a server that launchd keeps alive under its own label (a second home, a plist you wrote) now restarts itself after an update. Before, it said `not run by launchd or systemd` and stayed on the old version.
+
+## 0.31.2 (2026-12-23)
+
+- Claude Code jobs no longer lose the work of background agents. Claude Code stopped them ten minutes after the main agent's last turn and the job counted as done. The run now waits for them, up to the job's timeout.
+- Agent jobs are told when they will be stopped, to wait for background work before they report, to write their response early, to look for an open question before asking the same one again, to finish as `needs_human`, with options a person can click, when a decision is left open, and to open an issue for a problem they leave behind.
 - On a nearly full disk, Claude Code and Codex jobs stay queued for up to an hour, without holding a slot, and start when 20 GiB is free again. Before, they failed at once. Shell jobs still run, so cleanup can free the space.
 - `skillhook service install`, `restart` and `uninstall` (and the MCP `service` tool) no longer replace or stop a service that serves another home directory: they refuse and name that home. `service install --force` replaces it. `service status`, `doctor` and `health` say which home the installed service serves, and `update --install` leaves another home's service to restart itself.
 - `skillhook skills list` no longer says "No skills in …" under a list of skills, and shows that hint when there are none.

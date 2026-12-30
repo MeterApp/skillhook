@@ -22,7 +22,7 @@ import { publicJob, type ServerState } from "../server.js";
 import { errorMessage, nowIso } from "../util.js";
 import { CommandError, createCommandDispatcher, type CommandDeps, type CommandDispatcher, type CommandHandler } from "./commands.js";
 import { CLOUD_TOKEN_ENV, cloudDisabledByEnv, isSecureCloudUrl, resolveCloudUrl, type CloudPolicy } from "./config.js";
-import { CloudHttpError, cloudRequest } from "./http.js";
+import { CloudHttpError, cloudRequest, transportFailure } from "./http.js";
 import { IngressIO, IngressThread } from "./ingress-io.js";
 import type { ManagedSkills } from "./managed.js";
 import { CommandLedger, Outbox } from "./outbox.js";
@@ -58,6 +58,8 @@ export interface CloudLinkDeps {
   /** Cloud-managed skills: reconciled with the cloud's assignments on connect and at every snapshot, reported in the snapshot. */
   managed?: ManagedSkills;
   /** The queue's numbers for the status line. */
+  reportWaiting?: () => void;
+  queueReport?: () => ReturnType<import("../queue.js").JobQueue["queueReport"]>;
   queueStats?: () => { running: number; queued: number; capacity?: CapacitySnapshot };
   runningJobs?: () => string[];
   /** Compiled daemon has isolated network and admission workers. */
@@ -110,6 +112,9 @@ export interface LinkStatusView extends LinkStatus {
   machine_id: string | null;
   last_sync_at: string | null;
   last_error: string | null;
+  queue?: ReturnType<import("../queue.js").JobQueue["queueReport"]>;
+  retry_at?: string;
+  failure_stage?: string;
   connected_since: string | null;
   syncs: number;
   transport?: "websocket" | "https";
@@ -120,7 +125,7 @@ export interface LinkStatusView extends LinkStatus {
 }
 
 /** Commands after which the snapshot differs (skills, whether their secrets are set, the configuration, a paused schedule): one goes at once. */
-const RESNAPSHOT: ReadonlySet<string> = new Set(["skill.put", "skill.delete", "skills.sync", "skill.adopt", "config.patch", "secret.generate", "secret.set", "schedule.pause", "schedule.resume"]);
+const RESNAPSHOT: ReadonlySet<string> = new Set(["runners.get", "accounts.get", "skill.put", "skill.delete", "skills.sync", "skill.adopt", "config.patch", "secret.generate", "secret.set", "schedule.pause", "schedule.resume"]);
 
 /** Event types that travel; `server.*` stays local. */
 const UPLOADED: Set<string> = new Set(["delivery.received", "job.queued", "job.started", "job.updated", "job.finished", "job.cancelled", "job.progress", "job.waiting_human", "job.answered", "schedule.registered", "schedule.fired", "schedule.skipped", "skill.changed", "skills.synced", "config.changed", "health.changed", "runners.changed", "account.changed", "account.updated"]);
@@ -158,6 +163,11 @@ export class CloudLink {
   private wakeUp?: () => void;
   private inflight?: AbortController;
   private failures = 0;
+  private previousDropped = 0;
+  private lastFailure?: string;
+  private stableSince = 0;
+  private retryAt = 0;
+  private failureStage?: string;
   private maxBatch: number = LIMITS.max_events_per_sync;
   /** The events of the request in flight, to know which one to give up on when even one alone is too large. */
   private lastBatch: number[] = [];
@@ -240,6 +250,9 @@ export class CloudLink {
       machine_id: cloud.machine_id ?? null,
       last_sync_at: this.lastSyncAt,
       last_error: this.lastError,
+      queue: this.deps.queueReport?.(),
+      ...(this.retryAt > Date.now() ? { retry_at: new Date(this.retryAt).toISOString() } : {}),
+      ...(this.failureStage ? { failure_stage: this.failureStage } : {}),
       connected_since: this.connectedSince,
       syncs: this.syncs,
       independent_ingress: this.socket.independentIngress,
@@ -257,6 +270,7 @@ export class CloudLink {
       // A config change may have enabled, disabled or re-pointed the link: look again now rather than at the next tick.
       if (event.type === "config.changed") {
         if (this.socket.active && !this.socketCurrent?.()) this.socket.close();
+        this.retryAt = 0;
         this.wake();
       }
       if (loginNews(event)) {
@@ -297,6 +311,8 @@ export class CloudLink {
 
   /** Ends the current sleep or idle long-poll: something new is pending. */
   wake(): void {
+    // A queued event may shorten idle sleep, never server-directed retry or failure backoff.
+    if (this.running && Date.now() < this.retryAt) return;
     this.wakeUp?.();
     if (this.inflight && this.inflightIdle) this.inflight.abort();
   }
@@ -446,7 +462,13 @@ export class CloudLink {
   }
 
   private snapshot() {
-    return buildSnapshot({ config: this.deps.config, secrets: this.deps.secrets, fileSecrets: this.deps.fileSecrets, registry: this.deps.registry, store: this.deps.store, deliveryLog: this.deps.deliveryLog, schedules: this.deps.schedules, health: this.deps.health, readiness: this.deps.readiness, serverState: this.deps.serverState, managed: this.deps.managed, home: this.deps.paths.home, capacity: this.deps.queueStats?.().capacity });
+    this.deps.reportWaiting?.();
+    const dropped = this.outbox.droppedTotal();
+    const delta = Math.max(0, dropped - this.previousDropped);
+    return buildSnapshot({ diagnostics: {
+      queue: this.deps.queueReport?.(), transport: this.socket.connected ? "websocket" : "https",
+      last_failure: this.lastFailure, dropped_total: dropped, dropped_since_snapshot: this.lastSnapshotAt ? delta : null, failures: this.failures,
+    }, config: this.deps.config, secrets: this.deps.secrets, fileSecrets: this.deps.fileSecrets, registry: this.deps.registry, store: this.deps.store, deliveryLog: this.deps.deliveryLog, schedules: this.deps.schedules, health: this.deps.health, readiness: this.deps.readiness, serverState: this.deps.serverState, managed: this.deps.managed, home: this.deps.paths.home, capacity: this.deps.queueStats?.().capacity });
   }
 
   /** Progress lines of one job are coalesced: a change of state always travels, the same state at most every 5 s. */
@@ -621,10 +643,21 @@ export class CloudLink {
       try {
         if (this.state !== "connected" && this.state !== "degraded") this.setState("connecting");
         delay = await this.sync({ wait: true, timeoutMs: this.timing.syncTimeoutMs });
-        this.failures = 0;
+        this.retryAt = 0;
+        this.failureStage = undefined;
+        this.stableSince ||= Date.now();
+        if (Date.now() - this.stableSince >= 30_000) this.failures = 0;
       } catch (error) {
         this.socket.close();
         delay = this.handleFailure(error);
+        if (delay > 0) {
+          this.stableSince = 0;
+          this.retryAt = Date.now() + delay;
+          this.failureStage = error instanceof CloudHttpError
+            ? error.status ? "http_" + error.status : transportFailure(error) ? error.code : "protocol"
+            : "protocol";
+          this.lastFailure = this.failureStage;
+        }
       }
       if (this.running) await this.sleep(delay);
     }
@@ -632,13 +665,20 @@ export class CloudLink {
 
   private handleFailure(error: unknown): number {
     if (error instanceof CloudHttpError) {
-      if (error.status === 401) {
+      if (error.status === 401 && error.code !== "http_401") {
         this.setState("disconnected", "token_revoked", error.message);
         return this.timing.revokedRetryMs;
       }
-      if (error.status === 403) {
+      if (error.status === 403 && error.code === "machine_disabled") {
         this.setState("disconnected", "machine_disabled", error.message);
         return this.timing.revokedRetryMs;
+      }
+      if (error.status === 403 || error.status === 401 || error.status === 407) {
+        // Not the cloud's own answer: a firewall or proxy in front of it refused the request. That passes by itself, so the
+        // machine is not disabled and coming back is not a new session.
+        this.failures++;
+        this.setState(this.failures >= 3 ? "degraded" : this.state, "network", "blocked before it reached Skillhook Cloud (" + error.status + " from a firewall or proxy)");
+        return this.backoffMs();
       }
       if (error.status === 426) {
         this.setState("disconnected", "upgrade_required", `the cloud needs protocol ${error.minProtocolVersion ?? "?"} (this skillhook speaks ${PROTOCOL_VERSION}); update skillhook`);
@@ -660,7 +700,7 @@ export class CloudLink {
         return error.retryAfterMs ?? this.backoffMs();
       }
       if (error.code === "aborted") return 0; // woken up: something new is pending
-      if (error.code === "network" || error.code === "timeout") {
+      if (transportFailure(error)) {
         this.failures++;
         this.setState(this.failures >= 3 ? "degraded" : this.state, "network", error.message);
         return this.backoffMs();
@@ -801,7 +841,10 @@ export class CloudLink {
     this.syncs++;
     this.lastSyncAt = nowIso();
     this.lastError = null;
-    if (snapshotDue) this.lastSnapshotAt = now;
+    if (snapshotDue) {
+      this.lastSnapshotAt = now;
+      this.previousDropped = this.outbox.droppedTotal();
+    }
     this.setState("connected");
     this.receivedCommands = response.commands.map((command) => command.id);
     if (this.maxBatch < LIMITS.max_events_per_sync && events.length >= this.maxBatch) this.maxBatch = Math.min(LIMITS.max_events_per_sync, this.maxBatch * 2);

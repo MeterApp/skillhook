@@ -36,6 +36,15 @@ describe("automatic update restart", () => {
     expect(window(0, 16 * 60_000)).toBe(0);
   });
 
+  it("waits ten minutes after an hour of short attempts, then every two hours, so a server that is never idle still updates", () => {
+    const window = automaticRestartWindow();
+    const attempts = Array.from({ length: 21 }, (_, i) => window(5, i * 15 * 60_000));
+    expect(attempts.flatMap((seconds, i) => (seconds === 600 ? [i * 15] : []))).toEqual([60, 180, 300]);
+    expect(attempts.filter((seconds) => seconds === 30)).toHaveLength(18);
+    // The long attempt is over before the next one is due.
+    expect(window(5, 20 * 15 * 60_000 + 600_000)).toBeNull();
+  });
+
   it("checks for idle without holding back new work when a job wins the race", async () => {
     const window = automaticRestartWindow();
     const queue = { drain: vi.fn(async () => 1), resumeDispatch: vi.fn(), shutdown: vi.fn() };

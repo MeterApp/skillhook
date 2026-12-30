@@ -277,6 +277,20 @@ export async function serviceStatus(paths: Paths, label = SERVICE_LABEL): Promis
   return { platform: "unsupported", installed: false, running: false, file: "", logFile };
 }
 
+/**
+ * Whether launchd starts this process again when it exits, under a label of its own (a second home, a hand-written
+ * plist): `serviceStatus` only knows skillhook's label. launchd names the job in XPC_SERVICE_NAME, but children inherit
+ * that, so the job's pid must be this process. Only an unconditional KeepAlive counts, because a restart exits with 0.
+ */
+export async function keptAliveByLaunchd(env: NodeJS.ProcessEnv = process.env, pid = process.pid, probe: typeof run = run, platform = process.platform): Promise<boolean> {
+  const label = env.XPC_SERVICE_NAME;
+  if (platform !== "darwin" || !label || !/^[A-Za-z0-9][\w.-]+$/.test(label)) return false;
+  const result = await probe("launchctl", ["print", `gui/${uid()}/${label}`]);
+  return result.code === 0
+    && Number(/^\s*pid = (\d+)$/m.exec(result.stdout)?.[1]) === pid
+    && /^\s*properties = (?:.*\| )?keepalive(?: \||$)/m.test(result.stdout);
+}
+
 export type Linger = "yes" | "no" | "unknown";
 
 /** Parse `loginctl show-user <user> --property=Linger --value`: anything but a clean yes/no is "unknown". */
@@ -324,6 +338,30 @@ export function stableNodePath(execPath = process.execPath): string {
     } catch {
       /* candidate absent */
     }
+  }
+  return execPath;
+}
+
+/** A running daemon can outlive Homebrew's removal of the Cellar directory.
+ * Keep a working executable pinned. Only recover through the same prefix and
+ * formula, never a job's PATH or an unrelated globally linked Node version. */
+export function childNodePath(execPath = process.execPath, resolve: (file: string) => string = realpathSync): string {
+  const match = /^(\/opt\/homebrew|\/usr\/local)\/Cellar\/(node(?:@\d+)?)\/[^/]+\/bin\/node$/.exec(execPath);
+  if (!match) return execPath;
+  try {
+    resolve(execPath);
+    return execPath;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return execPath;
+  }
+  const [, prefix, formula] = match;
+  const stable = `${prefix}/opt/${formula}/bin/node`;
+  try {
+    const target = resolve(stable);
+    const cellar = `${prefix}/Cellar/${formula}/`;
+    if (target.startsWith(cellar) && /^[^/]+\/bin\/node$/.test(target.slice(cellar.length))) return stable;
+  } catch {
+    // A missing or broken opt link cannot help. Preserve the original error.
   }
   return execPath;
 }

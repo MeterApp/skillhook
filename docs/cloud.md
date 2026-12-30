@@ -419,3 +419,17 @@ On a paired machine the Claude and Codex guardrails ask improvement agents to ch
 For automatic retrieval on every project, sign into the paired organisation with `skillhook cloud login` and run `skillhook config set cloud.research true` locally. A read-only key suffices for the lookup. Keep write access and the reviewer's credentials separate. Only enable this on machines trusted with organisation research. Setting it to false disables the background read. The agent can still use its existing tools.
 
 With this setting each agent attempt makes one read of `get_research` over HTTPS via the stored login, only when the saved URL matches the paired cloud. The request contains the machine ID and, for linked work, the project name. It sends no prompt, job body or response. The runner accepts at most five numeric references per group and fixed decision labels. It ignores unrecognised responses, errors and timeouts after three seconds. The local kill switch and disconnect disable the feature. Review the linked records for full evidence. A short list cannot establish that a test has never been tried.
+
+## Connection and queue diagnostics
+
+Run `skillhook cloud status` on the service host. The CLI's own Cloud access and the machine link can have different network paths and identities. A DNS, TLS, timeout, proxy or refused connection says nothing about the validity of a login. Check from the same process environment. A machine offline cannot update its Cloud status until the next sync. Local wake-ups do not cancel the failure delay or a server rate limit.
+
+The queue reports the number of normal slots, oldest queued age and counts by gate. A queued job reports its last observed gate on the snapshot cadence (at most 20 changed jobs per snapshot). Each admission records a time and milliseconds by gate. Each interval has one reason, the first blocker found on a dispatch pass. Time before observation, including recovery after a restart, stays unobserved. These are scheduler decisions, not measurements of CPU or provider utilization.
+
+Two built-in project prompts can run simultaneously in separate Git checkouts when the ordinary adaptive limit allows it. The second slot is unavailable to explicitly selected accounts and pool seats. Same-thread turns remain ordered and disk, checkout and account eligibility checks still apply. Existing installed skills keep their own concurrency rules. The machine never reroutes work to another host.
+
+The 24-hour sample covers up to 2,000 recent jobs. The `phases` and `prompt_phases` stats use non-cumulative buckets with inclusive millisecond upper bounds and a final overflow bucket. Queue ends at admission, preflight at the recorded start, and run at finish. A start timestamp can also record an early failure. Review failed and missing starts separately. Coverage counts waits over 30 seconds with at most 5% unobserved time.
+
+### Offline comparison
+
+Run `node scripts/replay-prompts.mjs` for a synthetic 100-job comparison. Use `--stdin` with a JSON array of anonymized numeric records to compare recorded arrivals. Each record has `at` and positive `duration` in milliseconds and integer `root` and `thread` identifiers. Use eligible project prompts on a single host only and assign the same root to aliases. Do not include payloads, credentials, names or paths. The model holds durations fixed and assumes two ordinary slots are available. Check actual load, capacity changes and failure rates independently.

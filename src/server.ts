@@ -732,7 +732,7 @@ export function createServer(deps: ServerDeps): Server {
 
   async function respondWithJob(res: ServerResponse, job: JobRecord, wait: number, extra: Record<string, unknown> = {}): Promise<void> {
     if (wait > 0) {
-      const finished = await queue.waitFor(job.id, wait * 1000);
+      const finished = await queue.answerFor(job.id, wait * 1000);
       if (finished && finished.status !== "queued" && finished.status !== "running") {
         return send(res, 200, { ok: finished.status === "succeeded", ...extra, job_id: finished.id, title: finished.title ?? null, status: finished.status, outcome: finished.outcome ?? null, result: finished.result ?? null, error: finished.error ?? null, response: finished.response ?? null, job: publicJob(finished) });
       }
@@ -922,7 +922,7 @@ export function createServer(deps: ServerDeps): Server {
       const untilRaw = url.searchParams.get("until") ?? undefined;
       const until = parseSince(untilRaw);
       if (untilRaw && !until) throw new HttpError(400, "bad_request", "until must be an ISO-8601 instant");
-      return send(res, 200, collectStats(store, deps.deliveryLog, { since, until, skill: url.searchParams.get("skill") ?? undefined }));
+      return send(res, 200, await collectStats(store, deps.deliveryLog, { since, until, skill: url.searchParams.get("skill") ?? undefined }));
     }
     if (segments[0] === "runners" && segments.length === 1) {
       requireAdmin(headers, req, viaProxy, ip);
@@ -1076,7 +1076,7 @@ export function createServer(deps: ServerDeps): Server {
         if (failure && !(FAILURE_KINDS as string[]).includes(failure)) throw new HttpError(400, "bad_request", `unknown failure kind "${failure}" (${FAILURE_KINDS.join(", ")})`);
         const waitingParam = url.searchParams.get("waiting");
         const waiting = waitingParam === "1" || waitingParam === "true" ? true : undefined;
-        const page = store.listPage({ skill: url.searchParams.get("skill") ?? undefined, account: url.searchParams.get("account") ?? undefined, status: status as JobStatus | undefined, trigger: trigger as Trigger | undefined, outcome: outcome as JobOutcome | undefined, failure: failure as FailureKind | undefined, waiting, since, after: url.searchParams.get("after") ?? undefined, limit: pageLimit(url) });
+        const page = await store.page({ skill: url.searchParams.get("skill") ?? undefined, account: url.searchParams.get("account") ?? undefined, status: status as JobStatus | undefined, trigger: trigger as Trigger | undefined, outcome: outcome as JobOutcome | undefined, failure: failure as FailureKind | undefined, waiting, since, after: url.searchParams.get("after") ?? undefined, limit: pageLimit(url) });
         return send(res, 200, { jobs: page.jobs.map(publicJob), queue: queue.stats(), next_after: page.next_after });
       }
       const id = segments[1] as string;

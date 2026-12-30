@@ -27,7 +27,7 @@ export const FAKE_TOOLS = [
   { name: "report_issue", title: "Report a problem to Skillhook", description: "File a report with the Skillhook team.", scope: "fleet:read", kind: "write", input_schema: { type: "object", properties: { title: { type: "string" }, body: { type: "string" } }, required: ["title"], additionalProperties: false } },
 ] as const;
 
-export type FakeCloudMode = "ok" | "500" | "401" | "403" | "413" | "426" | "429" | "hang" | "garbage";
+export type FakeCloudMode = "ok" | "500" | "401" | "403" | "blocked" | "413" | "426" | "429" | "hang" | "garbage";
 
 const MINUTE = 60_000;
 
@@ -117,6 +117,8 @@ export class FakeCloud {
   /** How those requests are answered: as assigned, a 500, or `404` for every skill (a cloud that assigns nothing and knows no route). */
   assignedMode: "ok" | "500" | "hang" = "ok";
   private readonly commands: Command[] = [];
+  /** Handed out, but not confirmed by the machine yet: an aborted request loses its answer, so these are handed out again. */
+  private handedOut: Command[] = [];
   private readonly ingress: IngressItem[] = [];
   private readonly waiters: { predicate: () => boolean; resolve: () => void }[] = [];
   private server!: Server;
@@ -294,6 +296,9 @@ export class FakeCloud {
           return this.reply(res, 500, { ok: false, error: "server_error", message: "boom" });
         case "401":
           return this.reply(res, 401, { ok: false, error: "invalid_token", message: "token revoked" });
+        case "blocked": // a firewall's challenge page in front of the cloud
+          res.writeHead(403, { "content-type": "text/html" });
+          return void res.end("<!DOCTYPE html><title>Security Checkpoint</title>");
         case "403":
           return this.reply(res, 403, { ok: false, error: "machine_disabled", message: "disabled in the dashboard" });
         case "413":
@@ -310,7 +315,10 @@ export class FakeCloud {
         default:
           break;
       }
-      const commands = this.commands.splice(0, 50);
+      const confirmed = new Set([...request.ack.commands_received, ...this.results.map((r) => r.command_id)]);
+      const again = this.handedOut.filter((c) => !confirmed.has(c.id));
+      const commands = [...again, ...this.commands.splice(0, 50 - again.length)];
+      this.handedOut = commands;
       const ingress = this.ingress.splice(0, 20);
       const lastSeq = request.events.reduce((max, e) => Math.max(max, e.seq ?? 0), 0);
       const body = {

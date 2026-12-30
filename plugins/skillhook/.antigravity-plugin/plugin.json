@@ -1,7 +1,7 @@
 {
   "name": "skillhook",
   "displayName": "Skillhook",
-  "version": "0.31.1",
+  "version": "0.32.1",
   "description": "Run Agent Skills from webhooks on your own machine, and operate every Skillhook Cloud machine: jobs, failures, answers, replays and hosted URLs.",
   "logo": "assets/logo.png",
   "suggestedPrompts": [
@@ -10,9 +10,9 @@
     "Set up skillhook on this machine and give me a public webhook URL for the hello skill."
   ],
   "author": {
-    "name": "Meter",
+    "name": "Skillhook",
     "email": "jonathan@skillhook.dev",
-    "url": "https://meterapp.co"
+    "url": "https://skillhook.dev"
   },
   "homepage": "https://skillhook.dev/?ref=plugin",
   "repository": "https://github.com/MeterApp/skillhook",

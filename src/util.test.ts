@@ -1,10 +1,23 @@
-import { mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { fileStamp, getPath, printable, slugify, trimTrailing, truncate } from "./util.js";
+import { writeJsonFile, fileStamp, getPath, printable, slugify, trimTrailing, truncate } from "./util.js";
 
 describe("util", () => {
+  it("removes only its own temporary file if a JSON write cannot be committed", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "skillhook-json-"));
+    try {
+      const target = path.join(dir, "job.json");
+      mkdirSync(target);
+      writeFileSync(target + ".other.tmp", "unrelated");
+      expect(() => writeJsonFile(target, { status: "running" })).toThrow();
+      expect(readdirSync(dir).sort()).toEqual(["job.json", "job.json.other.tmp"]);
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  });
+
   it("trims trailing characters in linear time", () => {
     expect(trimTrailing("a///", "/")).toBe("a");
     expect(trimTrailing("a", "/")).toBe("a");
