@@ -3,6 +3,8 @@
 // Most stalls come from the host, not skillhook: a machine deep in swap pauses every process. The health report's
 // "responsiveness" check says how long and how often, so the cloud alerts before deliveries go missing.
 
+import { serverWork, type SyncWork, type WorkTime } from "./sync-work.js";
+
 /** A timer that fires this much later than asked means the loop was blocked (or the process was not scheduled). */
 export const STALL_THRESHOLD_MS = 2_000;
 /** What `responsiveness` looks back over. */
@@ -20,6 +22,8 @@ export interface Stall {
    * server was waiting (host paging, no CPU left, a blocking file call). Near or above it: skillhook itself was computing.
    */
   cpu_ms: number;
+  /** The named work that ran in that time, longest first (src/sync-work.ts). Absent when none of it took 100 ms. */
+  during?: WorkTime[];
 }
 
 export interface StallSummary {
@@ -36,7 +40,7 @@ export class LoopMonitor {
   private last = 0;
   private lastCpu = 0;
 
-  constructor(private readonly options: { onStall?: (stall: Stall) => void; now?: () => number; cpuMs?: () => number; thresholdMs?: number } = {}) {}
+  constructor(private readonly options: { onStall?: (stall: Stall) => void; now?: () => number; cpuMs?: () => number; thresholdMs?: number; work?: SyncWork } = {}) {}
 
   private now(): number {
     return this.options.now?.() ?? Date.now();
@@ -52,6 +56,7 @@ export class LoopMonitor {
     if (this.timer) return;
     this.last = this.now();
     this.lastCpu = this.cpu();
+    (this.options.work ?? serverWork).take(); // work before the first interval belongs to no stall
     this.timer = setInterval(() => this.tick(), TICK_MS);
     this.timer.unref();
   }
@@ -69,8 +74,9 @@ export class LoopMonitor {
     const cpu = this.cpu();
     const cpuMs = cpu - this.lastCpu;
     this.lastCpu = cpu;
+    const during = (this.options.work ?? serverWork).take();
     if (late < (this.options.thresholdMs ?? STALL_THRESHOLD_MS)) return;
-    const stall = { at: new Date(now - late).toISOString(), ms: Math.round(late), cpu_ms: Math.round(cpuMs) };
+    const stall = { at: new Date(now - late).toISOString(), ms: Math.round(late), cpu_ms: Math.round(cpuMs), ...(during.length ? { during } : {}) };
     this.stalls.push(stall);
     if (this.stalls.length > KEEP) this.stalls.splice(0, this.stalls.length - KEEP);
     this.options.onStall?.(stall);
@@ -101,6 +107,6 @@ export function responsivenessCheck(summary: StallSummary): { status: "ok" | "wa
   return {
     status,
     detail: `the server could not run ${summary.count} time(s) in the last ${minutes} min, for ${seconds(summary.total_ms)} in all, the longest ${seconds(summary.max_ms)}: webhooks waited (senders such as GitHub give up after 10 s) and schedules fired late`,
-    hint: "Usually the machine itself: look at the memory check (swap) and the busiest processes (Activity Monitor, top -o mem). The log has a \"server was blocked\" line for each stall; cpu_ms far below ms means skillhook was waiting, not computing.",
+    hint: "Usually the machine itself: look at the memory check (swap) and the busiest processes (Activity Monitor, top -o mem). The log has a \"server was blocked\" line for each stall; cpu_ms far below ms means skillhook was waiting, not computing, and `during` names what it was doing.",
   };
 }

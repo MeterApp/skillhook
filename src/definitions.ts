@@ -10,6 +10,7 @@ import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import YAML from "yaml";
 import type { Skill } from "./skills.js";
+import { syncWork } from "./sync-work.js";
 
 /** What a definition may carry: more files or bytes are listed without their text (`files_omitted`, `text_omitted`). */
 export const DEFINITION_LIMITS = {
@@ -178,6 +179,7 @@ function hookSkillPrefix(projectDir: string, skillDir: string): string {
 
 /** Collects a skill's whole definition, text included. Ad-hoc skills (a job's own copy) have none. */
 export function collectDefinition(skill: Skill): SkillDefinition | undefined {
+  using _work = syncWork("skill definition");
   const source = skill.source;
   if (source.type === "adhoc") return undefined;
   if (source.type === "project") {
@@ -203,6 +205,7 @@ export function collectDefinition(skill: Skill): SkillDefinition | undefined {
 
 /** A stamp of the files a definition is built from (paths, sizes, mtimes): equal stamps mean an unchanged definition. */
 function definitionStamp(skill: Skill): string {
+  using _work = syncWork("skill definition check");
   const parts: string[] = [];
   const stat = (file: string) => {
     try {

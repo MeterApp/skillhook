@@ -31,6 +31,7 @@ import { lastLines } from "./runners/types.js";
 import type { SkillRegistry } from "./registry.js";
 import { loadAdhocSkill, type Skill } from "./skills.js";
 import { errorMessage, nowIso, tail, truncate, writeJsonFile } from "./util.js";
+import { syncWork } from "./sync-work.js";
 
 export interface QueueDeps {
   store: JobStore;
@@ -454,6 +455,7 @@ export class JobQueue extends EventEmitter {
   }
 
   private tick(): void {
+    using _work = syncWork("queue dispatch");
     if (this.stopping || this.dispatchPaused || !this.queued.length) return;
     const opening = this.opening();
     // Resolve each skill at most once per turn. A saturated skill needs no
@@ -570,6 +572,7 @@ export class JobQueue extends EventEmitter {
 
   /** Turns the new lines of a running job's `progress.jsonl` into record updates and `job.*` events. */
   private readProgress(running: Running): void {
+    using _work = syncWork("job progress");
     if (running.job.status !== "running") return;
     const dir = this.deps.store.pathsFor(running.job.id).dir;
     let read: ReturnType<typeof readTimeline>;
@@ -631,6 +634,7 @@ export class JobQueue extends EventEmitter {
   }
 
   private finish(job: JobRecord, patch: Partial<JobRecord>): void {
+    using _work = syncWork("job finish");
     const trace = this.running.get(job.id)?.trace;
     if (trace) {
       this.resources.unwatch(trace);

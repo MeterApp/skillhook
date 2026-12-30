@@ -6,6 +6,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync
 import path from "node:path";
 import { nowIso, readJsonFileOr, writeJsonFile } from "../util.js";
 import type { CloudEventType, CommandResult, EventEnvelope, IngressAck } from "./protocol.js";
+import { syncWork } from "../sync-work.js";
 
 export function cloudStateDir(jobsDir: string): string {
   return path.join(jobsDir, ".cloud");
@@ -77,6 +78,7 @@ export class Outbox {
   }
 
   append(machineId: string, type: CloudEventType, data: unknown): EventEnvelope {
+    using _work = syncWork("cloud outbox write");
     this.load();
     const seq = ++this.state.seq;
     const envelope: EventEnvelope = { id: `${machineId}:${seq}`, seq, ts: nowIso(), machine_id: machineId, type, data };
@@ -92,6 +94,7 @@ export class Outbox {
 
   /** The oldest pending events, at most `limit` and (after the first) at most `maxBytes` of JSON. */
   pending(limit: number, maxBytes = Number.POSITIVE_INFINITY): EventEnvelope[] {
+    using _work = syncWork("cloud outbox read");
     this.load();
     const out: EventEnvelope[] = [];
     let bytes = 0;
@@ -160,6 +163,7 @@ export class Outbox {
 
   /** Rewrites the file with only the pending events (temp file + rename). */
   compact(): void {
+    using _work = syncWork("cloud outbox rewrite");
     this.load();
     mkdirSync(this.dir, { recursive: true });
     const tmp = `${this.file}.${process.pid}.${Date.now()}.tmp`;
