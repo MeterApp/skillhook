@@ -4,6 +4,8 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- The `server was blocked` log line has `during`: up to three things the server was doing in that time (`job list`, `cloud event`, `schedules`, …) with the milliseconds each took. Work without a name is not counted.
+
 ## 0.32.1 (2026-12-29)
 
 - Cloud status identifies DNS, TLS, connection and proxy failures, shows retry times and queue pressure, and honors rate limits during local event bursts.

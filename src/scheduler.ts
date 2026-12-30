@@ -14,6 +14,7 @@ import type { SkillRegistry } from "./registry.js";
 import { nextRun, previousRun, slotKey } from "./schedule.js";
 import type { NormalizedSchedule, Skill } from "./skills.js";
 import { errorMessage, isPlainObject, isValidSkillName, readJsonFileOr, writeJsonFile } from "./util.js";
+import { syncWork } from "./sync-work.js";
 
 /** How often the scheduler compares the wall clock with the next due slot. */
 export const SCHEDULER_TICK_MS = 15_000;
@@ -273,6 +274,7 @@ export class Scheduler {
   }
 
   private safeTick(): void {
+    using _work = syncWork("schedules");
     try {
       this.tick();
     } catch (error) {
