@@ -91,6 +91,14 @@ Linux, a systemd user unit:
 - `ExecStart=<node> <install>/dist/cli.js serve --dir <home>`, `Restart=always`, `RestartSec=5`, the same environment, output appended to `service.log`.
 - Install runs `systemctl --user daemon-reload` and `systemctl --user enable --now co.meterapp.skillhook`. Run `loginctl enable-linger $USER` once so the unit starts at boot without an interactive login.
 
+Windows, a background process of your user (no administrator rights):
+
+- The sign-in command `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `skillhook`, runs `skillhook service start`. A window can flash at sign-in.
+- That starts a supervisor without a window. It runs `serve --dir <home>` and starts it again 5 s after it exits, or later (up to 60 s) when it keeps failing. Output is appended to `service.log`.
+- `%LOCALAPPDATA%\skillhook\service.json` names the home it serves.
+- While a `skillhook serve` you started by hand serves the same home, the service waits and takes over when that one stops.
+- It runs only while you are signed in, and not while the computer sleeps. `PATH` is the one of your Windows session, not one fixed at install.
+
 Requirements and caveats:
 
 - A user has one skillhook service. When the installed one serves another home, `install`, `restart` and `uninstall` (and the MCP `service` tool) change nothing, exit 1 and name that home; `skillhook service status` shows it as `home`. `skillhook service install --force` replaces it. Run a second home with `skillhook serve --dir <home>` on its own port.

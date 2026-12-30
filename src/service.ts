@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Paths } from "./paths.js";
 import { mergedPath } from "./runners/env.js";
+import { installWindowsService, restartWindowsService, uninstallWindowsService, windowsServiceFile, windowsServiceState } from "./service-windows.js";
 import { run } from "./tailscale.js";
 import { sleep } from "./util.js";
 
@@ -115,7 +116,7 @@ export function systemdUnitPath(label = SERVICE_LABEL): string {
 }
 
 export interface ServiceStatus {
-  platform: "launchd" | "systemd" | "unsupported";
+  platform: "launchd" | "systemd" | "windows" | "unsupported";
   installed: boolean;
   running: boolean;
   /** The home directory the installed service serves (a user has one skillhook service, whatever `--dir` says). */
@@ -128,8 +129,12 @@ export interface ServiceStatus {
   logFile: string;
 }
 
-/** The home an installed service file serves: the SKILLHOOK_HOME both renderers write. Undefined when it names none. */
+/** The home an installed service file serves: the SKILLHOOK_HOME both renderers write, or `home` in the Windows file. Undefined when it names none. */
 export function serviceHomeOf(text: string): string | undefined {
+  if (text.startsWith("{")) {
+    const { home } = JSON.parse(text) as { home?: unknown };
+    return typeof home === "string" && home ? home : undefined;
+  }
   const lines = text.split("\n").map((line) => line.trim());
   const key = lines.indexOf("<key>SKILLHOOK_HOME</key>");
   const value = key >= 0 ? lines[key + 1] : undefined;
@@ -169,7 +174,7 @@ export function otherHomeRefusal(paths: Paths, action: "install" | "uninstall" |
 }
 
 function serviceFile(label: string): string {
-  return process.platform === "darwin" ? launchdPlistPath(label) : process.platform === "linux" ? systemdUnitPath(label) : "";
+  return process.platform === "darwin" ? launchdPlistPath(label) : process.platform === "linux" ? systemdUnitPath(label) : process.platform === "win32" ? windowsServiceFile() : "";
 }
 
 function uid(): number {
@@ -220,6 +225,7 @@ export async function installService(paths: Paths, options: { force?: boolean } 
     const tip = linger === "yes" ? "" : `\n${linger === "no" ? "Warning: lingering is off, so this service stops when you log out." : "Tip:"} Run \`loginctl enable-linger ${spec.user}\` so the service keeps running without a login session.`;
     return { ok: enable.code === 0, file, output: enable.code === 0 ? `${output}${tip}`.trim() : output };
   }
+  if (process.platform === "win32") return installWindowsService({ home: spec.home, log: spec.logFile }, spec.node, spec.cli);
   return { ok: false, file: "", output: `Unsupported platform ${process.platform}; run \`skillhook serve\` under your own supervisor.` };
 }
 
@@ -239,6 +245,7 @@ export async function uninstallService(paths: Paths, label = SERVICE_LABEL): Pro
     await run("systemctl", ["--user", "daemon-reload"]);
     return { ok: true, output: `${result.stdout}${result.stderr}`.trim() };
   }
+  if (process.platform === "win32") return uninstallWindowsService();
   return { ok: false, output: `Unsupported platform ${process.platform}` };
 }
 
@@ -253,6 +260,7 @@ export async function restartService(paths: Paths, label = SERVICE_LABEL): Promi
     const result = await run("systemctl", ["--user", "restart", label]);
     return { ok: result.code === 0, output: `${result.stdout}${result.stderr}`.trim() };
   }
+  if (process.platform === "win32") return restartWindowsService(stableNodePath(), cliEntrypoint().path);
   return { ok: false, output: `Unsupported platform ${process.platform}` };
 }
 
@@ -273,6 +281,10 @@ export async function serviceStatus(paths: Paths, label = SERVICE_LABEL): Promis
     const result = await run("systemctl", ["--user", "is-active", label]);
     const pidResult = await run("systemctl", ["--user", "show", "-p", "MainPID", "--value", label]);
     return { platform: "systemd", installed, running: result.stdout.trim() === "active", pid: Number(pidResult.stdout.trim()) || undefined, ...installedHome(file, paths), file, logFile, detail: result.stdout.trim() };
+  }
+  if (process.platform === "win32") {
+    const { file, installed, pid } = await windowsServiceState();
+    return { platform: "windows", installed, running: pid !== undefined, pid, ...installedHome(file, paths), file, logFile, detail: installed ? undefined : "not installed" };
   }
   return { platform: "unsupported", installed: false, running: false, file: "", logFile };
 }
