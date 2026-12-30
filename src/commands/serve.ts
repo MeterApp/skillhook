@@ -186,7 +186,7 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
   // The cloud link idles until `skillhook cloud connect` enabled it (docs/cloud.md); it re-reads the config every few seconds.
   const fileSecrets = () => readEnvFile(ctx.paths.envFile);
   const cloudControl = { ...createControlHandlers({ paths: ctx.paths, config, configRef, secrets, fileSecrets, registry, store, deliveryLog, queue, events, logger, serverControl: control, scheduler, managed }), ...createCliHandlers(clis, fileSecrets) };
-  link = new CloudLink({ threadedWebhooks: !!webhooks, paths: ctx.paths, config, secrets, fileSecrets, events, logger, registry, store, deliveryLog, schedules: () => scheduler.status(), health, readiness, serverState: () => state, localBaseUrl: () => localBaseUrl({ host, port: boundPort }), env: ctx.io.env, queueStats: () => queue.stats(), runningJobs: () => queue.stats().running_ids, control: cloudControl, managed });
+  link = new CloudLink({ threadedWebhooks: !!webhooks, paths: ctx.paths, config, secrets, fileSecrets, events, logger, registry, store, deliveryLog, schedules: () => scheduler.status(), health, readiness, serverState: () => state, localBaseUrl: () => localBaseUrl({ host, port: boundPort }), env: ctx.io.env, reportWaiting: () => queue.reportWaiting(), queueReport: () => queue.queueReport(), queueStats: () => queue.stats(), runningJobs: () => queue.stats().running_ids, control: cloudControl, managed });
   link.start();
   // The scheduler starts after the cloud link subscribed: its first tick reports the slots missed while the server was
   // down (schedule.fired caught_up, schedule.skipped), and an event published before the link listens never reaches the cloud.
