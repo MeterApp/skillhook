@@ -6,7 +6,7 @@ import { serviceHomeOf } from "./service.js";
 import { askSupervisor, readWindowsService, signInCommand, STOP_MESSAGE, supervise, supervisorAddress, windowsServiceFile } from "./service-windows.js";
 import { tempHome } from "./test-support/helpers.js";
 
-const GRACEFUL = `process.on("message", (m) => { if (m === ${JSON.stringify(STOP_MESSAGE)}) process.exit(0); });`;
+const GRACEFUL = 'process.on("message", (m) => { if (m === process.argv[1]) process.exit(0); });';
 const addresses: string[] = [];
 
 function setup(script = GRACEFUL) {
@@ -14,7 +14,7 @@ function setup(script = GRACEFUL) {
   addresses.push(address);
   const children: ChildProcess[] = [];
   const start = () => {
-    const child = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
+    const child = spawn(process.execPath, ["-e", script, STOP_MESSAGE], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
     children.push(child);
     return child;
   };
