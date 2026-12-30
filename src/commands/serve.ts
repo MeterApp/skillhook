@@ -21,6 +21,7 @@ import { createLogger } from "../logger.js";
 import { Scheduler } from "../scheduler.js";
 import { clearServerState, createServer, writeServerState, type ServerControl } from "../server.js";
 import { keptAliveByLaunchd, serviceStatus } from "../service.js";
+import { STOP_MESSAGE } from "../service-windows.js";
 import { errorMessage, fileStamp } from "../util.js";
 import { attemptedRecently, autoUpdateEnabled, checkForUpdate, createConfigProbe, createRestartGate, detectInstall, installedAcceptsConfig, installedVersion, isNewerVersion, lastInstall, releaseNotesUrl, spawnBackgroundRefresh, UPDATE_CHECK_INTERVAL_MS } from "../update.js";
 import { VERSION } from "../version.js";
@@ -228,7 +229,7 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
         const installed = installedVersion();
         if (rejectedVersion !== installed) rejectedVersion = undefined;
         if (shuttingDown || !installed || !isNewerVersion(installed, VERSION)) return;
-        const reason = !autoUpdateEnabled(config) ? "auto_update is off" : !(await control.supervised()) ? "not run by launchd or systemd" : undefined;
+        const reason = !autoUpdateEnabled(config) ? "auto_update is off" : !(await control.supervised()) ? "not run by the background service" : undefined;
         // A version that rejects this home's config would exit at start and launchd/systemd would restart it in a loop:
         // keep running this version and retry every minute (an edit of skillhook.json or a later release clears it).
         const check = await checkConfig(installed, fileStamp(ctx.paths.configFile), Boolean(reason));
@@ -280,6 +281,12 @@ async function runDaemon(ctx: Ctx, sentry: DaemonSentry): Promise<number> {
   });
 
   installStopSignals((signal) => void stop(signal, { force: true, waitSeconds: 0 }));
+  // Under the Windows service the supervisor holds a channel to this process: it asks to stop over it, and when the
+  // supervisor is gone nothing would restart this server or answer for it.
+  if (process.send) {
+    process.on("message", (message) => { if (message === STOP_MESSAGE) void stop("service stop", { force: true, waitSeconds: 0 }); });
+    process.once("disconnect", () => void stop("service supervisor gone", { force: true, waitSeconds: 0 }));
+  }
   await new Promise(() => {
     /* run until signalled */
   });

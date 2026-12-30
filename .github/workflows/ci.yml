@@ -54,6 +54,9 @@ jobs:
       - name: Pair with a local fake server and run hello
         shell: pwsh
         run: node scripts/check-pairing.mjs "$env:RUNNER_TEMP/skillhook-global/node_modules/@meterapp/skillhook/dist/cli.js"
+      - name: Background service
+        shell: pwsh
+        run: node scripts/check-windows-service.mjs "$env:RUNNER_TEMP/skillhook-global/node_modules/@meterapp/skillhook/dist/cli.js"
 
   test:
     name: Node.js ${{ matrix.node-version }}
