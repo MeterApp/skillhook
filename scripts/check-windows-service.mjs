@@ -45,7 +45,8 @@ try {
   await exec("reg", ["add", KEY, "/v", "skillhook", "/d", "cmd /c skillhook serve", "/f"]);
 
   // Install from a console of its own, which is gone when the command returns: the closed terminal.
-  await exec("powershell", ["-NoProfile", "-Command", `Start-Process -Wait -FilePath '${process.execPath}' -ArgumentList '"${cli}" service install --dir "${home}"'`], { env, timeout: 90_000 });
+  // Not `Start-Process -Wait`: that also waits for the supervisor, which stays.
+  await exec("powershell", ["-NoProfile", "-Command", `$p = Start-Process -PassThru -FilePath '${process.execPath}' -ArgumentList '"${cli}" service install --dir "${home}"'; $null = $p.Handle; $p.WaitForExit(); exit $p.ExitCode`], { env, timeout: 90_000 });
   let pid = await newPid();
   console.log("ok: runs after its terminal closed");
   const { stdout: windows } = await exec("powershell", ["-NoProfile", "-Command", `(Get-Process -Id ${pid}).MainWindowHandle`]);
