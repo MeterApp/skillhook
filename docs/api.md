@@ -620,6 +620,7 @@ Query: `since=<24h|7d|2w|ISO-8601>` (default: everything on disk, newest 5000 jo
 | `question` | object, optional | The question the agent asked a person: `{"id", "text", "options"?, "recommended"?, "multiple"?, "context"?, "asked_at", "wait_until"?, "answered_at"?}`; pending until `answered_at` is set. |
 | `answer` | object, optional | The person's answer: `{"question_id"?, "text", "option"?, "options"?, "by"?, "at"}` (`options`: the picks of a multiple-choice question, the lines of `text` that are options). |
 | `resume_of`, `resume` | optional | For `trigger: resume`: the job whose answer this run carries, and `{"session_id", "runner"}` when that job's session is continued (absent when the skill had to run afresh; `runner_reason` then says why). |
+| `unused_answer` | object, optional | For `trigger: resume`: the answer this run was given when it then failed, timed out or was interrupted. `answer` is cleared and `question` asks again, so the job waits for a person. Nothing is re-run automatically. |
 | `resolved_by` | string, optional | The resume job an answer to this job started. |
 | `closed` | object, optional | `{at, by?, reason?}`: a person closed the job without answering it; it no longer waits. |
 | `runner_reason` | string, optional | Why the run differs from what was asked: a resume without a session, or a fallback runner (`fallback: claude not logged in`, `fallback: claude failed (rate_limit)`). |

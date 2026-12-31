@@ -4,6 +4,7 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- An answer is no longer lost when the run that carries it fails, times out or is interrupted (a usage limit, for example). That run waits for a person again with the same question, and `unused_answer` keeps the earlier answer. Nothing runs again by itself, and a new answer continues the same session on the same account.
 - `skillhook service install` works on Windows. The server runs without a window, so closing the terminal no longer stops it. It starts when you sign in and again when it exits. It needs no administrator rights and stops when you sign out. `status`, `restart`, `logs` and `uninstall` work as on macOS and Linux. It replaces the `skillhook` sign-in command you may have added by hand.
 - High host load alone now leaves half the job slots open instead of cutting to a quarter or to one. Builds and CI raise the load average while agents mostly wait on the network. Server stalls and low memory still cut to one slot.
 - The `server was blocked` log line has `during`: up to three things the server was doing in that time (`job list`, `cloud event`, `schedules`, …) with the milliseconds each took. Work without a name is not counted.

@@ -1,4 +1,5 @@
 import { writeFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { answerJob, closeJob } from "./answer.js";
 import { loadConfig } from "./config.js";
@@ -61,6 +62,54 @@ describe("closing a waiting job", () => {
     expect(ops.store.require(first.id).answer?.text).toBe("Start");
     expect(isWaitingForHuman(ops.store.require(child.id))).toBe(false);
     expect(() => answerJob(ops, { jobId: child.id, text: "East" })).toThrow("not waiting");
+  });
+
+  it.each(["failed", "timed_out", "interrupted"] as const)("asks again when the resumed run ends %s, keeps the answer and starts nothing", (status) => {
+    const ops = setup();
+    const { store } = ops;
+    const first = store.update(ops.job.id, { status: "succeeded", outcome: "needs_human", account: "a", session_id: "s1", response: { outcome: "needs_human", summary: "Merge it?", options: ["Merge", "Wait"] } });
+    const child = answerJob(ops, { jobId: first.id, text: "Merge", option: "Merge", by: "ada" }).resumeJob!;
+    store.update(child.id, { status: "running" });
+    const failed = store.update(child.id, { status, outcome: "failed", finished_at: new Date().toISOString(), ...(status === "failed" ? { failure: { kind: "usage_limit" as const, retryable: false } } : {}) });
+    expect(failed.answer).toBeUndefined();
+    expect(failed.unused_answer).toMatchObject({ text: "Merge", by: "ada" });
+    expect(failed.question).toMatchObject({ text: "Merge it?", options: ["Merge", "Wait"], context: expect.stringContaining("Earlier answer: Merge") });
+    expect(failed.question?.answered_at).toBeUndefined();
+    // Waiting exactly once, also when another process reads the records; nothing ran by itself.
+    const restarted = new JobStore(path.dirname(store.pathsFor(child.id).dir), { maxJobs: 50, dedupeWindowSeconds: 60 });
+    expect(restarted.listPage({ waiting: true }).jobs.map((j) => j.id)).toEqual([child.id]);
+    expect(store.list()).toHaveLength(2);
+    // A later patch of the finished record changes nothing.
+    expect(store.update(child.id, { cost_usd: 1 }).question).toEqual(failed.question);
+    // Answering again continues the same session on the same account.
+    const again = answerJob(ops, { jobId: child.id, text: "Merge", option: "Merge" }).resumeJob!;
+    expect(again).toMatchObject({ resume: { session_id: "s1" }, account_requested: "a", question: { text: "Merge it?" }, answer: { text: "Merge" } });
+    expect(store.listPage({ waiting: true }).jobs).toEqual([]);
+    expect(() => answerJob(ops, { jobId: child.id, text: "Merge" })).toThrow("not waiting");
+    // It fails once more: asked again, with one note rather than a growing one.
+    const twice = store.update(again.id, { status: "failed", outcome: "failed", finished_at: new Date().toISOString() });
+    expect(isWaitingForHuman(twice)).toBe(true);
+    expect(twice.question?.context?.split("Earlier answer:")).toHaveLength(2);
+  });
+
+  it("does not ask again after a cancel, a success, a live answer, a follow-up or with follow-ups pending", () => {
+    const at = "2020-01-01T00:00:00Z";
+    const question = { id: "q", text: "Go?", asked_at: at, answered_at: at };
+    const answer = { text: "Yes", at };
+    const later = "2099-01-01T00:00:00Z";
+    for (const patch of [
+      { status: "cancelled" as const, outcome: "failed" as const, question, answer },
+      { status: "succeeded" as const, outcome: "completed" as const, question, answer },
+      { status: "failed" as const, outcome: "failed" as const, question: { ...question, asked_at: later, answered_at: later }, answer: { ...answer, at: later } },
+      { status: "failed" as const, outcome: "failed" as const, answer: { ...answer, follow_up: true as const } },
+      { status: "failed" as const, outcome: "failed" as const, question, answer, follow_ups: [{ text: "Also this", at: later, follow_up: true as const }] },
+    ]) {
+      const { store, job } = setup();
+      const done = store.update(job.id, { resume_of: "parent", ...patch });
+      expect(done.answer).toEqual(patch.answer);
+      expect(done.unused_answer).toBeUndefined();
+      expect(isWaitingForHuman(done)).toBe(false);
+    }
   });
 
   it("recovers an older hidden request after restart, then respects a recorded answer", () => {
