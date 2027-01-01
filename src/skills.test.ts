@@ -158,6 +158,12 @@ describe("schedule options", () => {
     expect(parseSkillDocument(`---\nname: s\ndescription: s\n---\nBody\n`, "/tmp/s").schedule).toBeUndefined();
   });
 
+  it("reads the limits that end a schedule", () => {
+    expect(parseSkillDocument(doc('  schedule: { cron: "@daily", until: 2027-01-15, max_runs: 3, stop_when_done: true }'), "/tmp/s").schedule).toMatchObject({ until: "2027-01-15", max_runs: 3, stop_when_done: true });
+    expect(parseSkillDocument(doc('  schedule: "@daily"'), "/tmp/s").schedule).toMatchObject({ stop_when_done: false });
+    expect(() => parseSkillDocument(doc('  schedule: { cron: "@daily", until: someday }'), "/tmp/s")).toThrow(/schedule\.until "someday" is neither a date/);
+  });
+
   it("rejects unusable schedules with the reason", () => {
     expect(() => parseSkillDocument(doc('  schedule: "* * * *"'), "/tmp/s")).toThrow(/invalid schedule: .*5 fields/);
     expect(() => parseSkillDocument(doc('  schedule: "61 * * * *"'), "/tmp/s")).toThrow(/out of range/);

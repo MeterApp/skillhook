@@ -255,3 +255,30 @@ export function nextRuns(spec: CronSpec, after: Date, timeZone = "UTC", count = 
   }
   return out;
 }
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** A schedule's `until` in one form: a real calendar date (`2027-01-15`, kept as written) or an instant with an offset (as ISO UTC); undefined when it is neither. */
+export function parseUntilValue(text: string): string | undefined {
+  const value = text.trim();
+  if (DATE_RE.test(value)) {
+    const at = new Date(`${value}T00:00:00Z`);
+    return !Number.isNaN(at.getTime()) && at.toISOString().startsWith(value) ? value : undefined;
+  }
+  // Without an offset the instant would depend on the machine's own time zone.
+  if (!/^\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)) return undefined;
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? undefined : new Date(at).toISOString();
+}
+
+/** Whether a slot lies after the schedule's `until`: a date covers its whole day in the schedule's zone, an instant includes itself. */
+export function isPastUntil(slot: Date, until: string | undefined, timeZone = "UTC"): boolean {
+  if (until === undefined) return false;
+  return DATE_RE.test(until) ? slotKey(slot, timeZone).slice(0, 10) > until : slot.getTime() > Date.parse(until);
+}
+
+/** The next slot a schedule still has: `nextRun`, or undefined when that is after its `until`. */
+export function nextSlot(schedule: { spec: CronSpec; timezone: string; until?: string }, after: Date): Date | undefined {
+  const next = nextRun(schedule.spec, after, schedule.timezone);
+  return next && !isPastUntil(next, schedule.until, schedule.timezone) ? next : undefined;
+}

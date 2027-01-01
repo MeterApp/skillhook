@@ -103,11 +103,12 @@ export function buildJobMcpServer(target: JobMcpTarget): McpServer {
         title: z.string().max(TITLE_MAX).optional(),
         links: z.array(linkSchema).max(20).optional(),
         ...choiceSchema,
+        schedule_done: z.boolean().optional().describe("Only when the guardrails say this schedule ends when its work is done: true when no later run can change the result"),
         data: z.unknown().optional(),
       }),
     },
-    wrap(({ outcome, headline, summary, title, links, options, recommended, multiple, data }) => {
-      const response = buildResponse({ outcome, headline, summary, title, links, options, recommended, multiple, data });
+    wrap(({ outcome, headline, summary, title, links, options, recommended, multiple, schedule_done, data }) => {
+      const response = buildResponse({ outcome, headline, summary, title, links, options, recommended, multiple, schedule_done, data });
       const file = path.join(jobDir, RESPONSE_FILE);
       writeJsonFile(file, response);
       recordOutcome(jobDir, outcome, summary, { title: response.title, headline: response.headline });

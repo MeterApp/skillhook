@@ -48,6 +48,9 @@ skillhook:
     timezone: America/New_York
     catch_up: latest                   # slots missed while asleep: latest (default) | all (≤24) | none
     overlap: skip                      # previous run still going: skip (default) | queue
+    until: 2027-01-15                  # optional: last day (in `timezone`) or instant it may fire
+    max_runs: 200                      # optional: ends after this many scheduled runs
+    stop_when_done: true               # optional: a run that reports "schedule_done": true ends it
 ```
 
 The payload is skillhook's: `{ scheduled_for: <ISO instant>, schedule: { cron, timezone, slot: "2026-09-24T09:05", fired_at, caught_up, manual }, ...payload }`, so write the body around `{{payload.scheduled_for}}` or `{{payload.schedule.slot}}` and say what "now" means for the task. Each slot fires once (a restart or a repeated fall-back hour cannot double it); a newly added schedule waits for its next slot. Test with `skillhook schedules next <name>` (upcoming times) and `skillhook schedules run <name> --wait 60` (fires now with `manual: true`). Reference: docs/schedules.md.

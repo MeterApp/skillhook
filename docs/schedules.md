@@ -31,6 +31,9 @@ hooks:
 | `schedule.timezone` | IANA name | `UTC` | `Europe/Berlin`, `America/New_York`, … An unknown name stops the skill from loading. |
 | `schedule.catch_up` | `latest` \| `all` \| `none` | `latest` | What to do with slots that passed while no server was running. |
 | `schedule.overlap` | `skip` \| `queue` | `skip` | What to do when a slot comes due while a job of this skill is still queued or running. |
+| `schedule.until` | date or instant | none | The last slot that may fire: a date (`2027-01-15`, that whole day in `timezone`) or an instant with an offset (`2027-01-15T17:00:00Z`). See [Ending a schedule](#ending-a-schedule). |
+| `schedule.max_runs` | integer ≥ 1 | none | How many times it fires before it ends. |
+| `schedule.stop_when_done` | boolean | `false` | Lets a scheduled run end the schedule by reporting `schedule_done: true`. |
 | `schedule.payload` | object | none | Merged into the payload under skillhook's own fields (which win). |
 | `webhook` | boolean | `true` | `false` makes the skill schedule-only: `POST /hooks/<name>` answers `404 schedule_only`, no secret is required, `doctor` and `skills validate` do not ask for one. |
 
@@ -100,6 +103,30 @@ skillhook schedules run weekday-digest --wait 60    # fire it now with a schedul
 skillhook run weekday-digest --payload '{"scheduled_for":"2026-09-24T13:05:00Z"}' --dry-run   # the prompt and command a scheduled run would get
 ```
 
+## Ending a schedule
+
+A pilot, a campaign or a study is over some day; a schedule without an end keeps running, and costing, long after it has its answer. Say when it ends:
+
+```yaml
+hooks:
+  rollout-review:
+    skill: .claude/skills/rollout-review
+    webhook: false
+    schedule:
+      cron: "27 */4 * * *"
+      until: 2027-01-15                   # the last day it may fire
+      max_runs: 200                       # or after this many runs, whichever comes first
+      stop_when_done: true                # or as soon as a run says the work is done
+```
+
+- **`until`**: no slot after it fires. A slot from before it that the machine slept through still follows `catch_up`.
+- **`max_runs`**: counts what the schedule fired, whatever came of it. Webhook deliveries and runs by hand do not count.
+- **`stop_when_done`**: the prompt tells each scheduled run that it can finish the schedule. A run that succeeds and reports `"schedule_done": true` with its outcome (`response.json`, `job_set_outcome` or `skillhook job outcome --schedule-done`) ends it, and its result is the final one. Without `stop_when_done` the report changes nothing, so no run, and nothing a run reads, can switch off a monitor. Runs started by a webhook, by hand or by an answer never end a schedule.
+
+An ended schedule has `next_due: null` and `ended: {at, reason, job?}` with `reason` `until`, `max_runs` or `done`; `skillhook schedules list` shows it and the server emits `schedule.ended` once. Its webhook, if it has one, keeps working. To start it again set a later `until` or a higher `max_runs`, or run `skillhook schedules resume <name>` (which restarts the count; a passed `until` can only be changed where it is declared). Slots that passed meanwhile are not caught up.
+
+`skillhook projects check` warns about a hook that reads like a pilot, trial or campaign and has no end. Write `stop_when_done: false` when it really is ongoing.
+
 ## Pausing a schedule
 
 The schedule is declared in the skill or the repository's `skillhook.yaml`, which stays its source of truth. To stop it firing for a while without a commit (it misbehaves, a migration runs, a service it calls is down), pause it on the machine:
@@ -113,7 +140,7 @@ A paused schedule fires nothing; its webhook, if it has one, keeps working, and 
 
 Skillhook Cloud pauses and resumes the same way, with the `schedule.pause` / `schedule.resume` commands ([cloud.md](cloud.md#commands-the-cloud-may-send)); the pause records who asked.
 
-`skillhook skills list` shows `(schedule <cron>)` in the URL column for schedule-only hooks, `skillhook skills show <name>` prints the schedule and its next run, `GET /skills` carries `schedule: {cron, timezone, catch_up, overlap, next_run_at}` and `webhook`, and `GET /health` (admin) lists every schedule with `next_due`, `last_slot`, `last_fired_at`, `last_job`, `last_status`, `skipped` and `paused` (`{at, by?, reason?, until?}` or `null`; `next_due` is `null` while paused until resumed). The MCP tool is `list_schedules`.
+`skillhook skills list` shows `(schedule <cron>)` in the URL column for schedule-only hooks, `skillhook skills show <name>` prints the schedule and its next run, `GET /skills` carries `schedule: {cron, timezone, catch_up, overlap, next_run_at}` and `webhook`, and `GET /health` (admin) lists every schedule with `next_due`, `last_slot`, `last_fired_at`, `last_job`, `last_status`, `skipped`, `paused` (`{at, by?, reason?, until?}` or `null`; `next_due` is `null` while paused until resumed), `until`, `max_runs`, `runs`, `stop_when_done` and `ended`. The MCP tool is `list_schedules`.
 
 `skillhook doctor` adds a `schedules` line (every schedule with its next run) and, on macOS, a `sleep` line that warns when `pmset` reports a sleep timer.
 
@@ -167,4 +194,4 @@ It is {{payload.schedule.slot}} in {{payload.schedule.timezone}}. Summarize …
 
 ## Upgrading
 
-`schedule` and `webhook` are new block keys. A server older than the version that introduced them rejects a `skillhook.yaml` that uses them as a whole (every hook in that file answers 404) and a `SKILL.md` that uses them as invalid, because unknown keys have always been errors. Upgrade every machine that links the repository (`skillhook update --install`) before merging a `schedule:` into it.
+`until`, `max_runs` and `stop_when_done` came after `schedule` itself, and the same applies to them. `schedule` and `webhook` are new block keys. A server older than the version that introduced them rejects a `skillhook.yaml` that uses them as a whole (every hook in that file answers 404) and a `SKILL.md` that uses them as invalid, because unknown keys have always been errors. Upgrade every machine that links the repository (`skillhook update --install`) before merging a `schedule:` into it.

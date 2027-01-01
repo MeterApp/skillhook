@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cronMatches, isValidTimeZone, nextRun, nextRuns, parseCron, previousRun, slotKey, zonedParts } from "./schedule.js";
+import { cronMatches, isValidTimeZone, nextRun, nextRuns, parseCron, previousRun, slotKey, zonedParts, isPastUntil, parseUntilValue } from "./schedule.js";
 
 const iso = (d: Date | undefined) => d?.toISOString();
 
@@ -126,5 +126,22 @@ describe("time zones and DST (America/New_York, 2026)", () => {
     expect(isValidTimeZone("")).toBe(false);
     // Half-hour offsets step on the zone's hour boundaries, not UTC's.
     expect(iso(nextRun(parseCron("0 9 * * *"), new Date("2026-09-23T00:00:00Z"), "Asia/Kolkata"))).toBe("2026-09-23T03:30:00.000Z");
+  });
+});
+
+describe("until", () => {
+  it("takes a real date or an instant with an offset", () => {
+    expect(parseUntilValue("2027-01-15")).toBe("2027-01-15");
+    expect(parseUntilValue("2027-01-15T18:00:00+01:00")).toBe("2027-01-15T17:00:00.000Z");
+    for (const bad of ["2027-02-30", "2027-01-15T17:00:00", "next week", ""]) expect(parseUntilValue(bad)).toBeUndefined();
+  });
+
+  it("covers the whole last day in the schedule's zone", () => {
+    // 04:59Z on the 16th is still 23:59 on the 15th in New York.
+    expect(isPastUntil(new Date("2027-01-16T04:59:00Z"), "2027-01-15", "America/New_York")).toBe(false);
+    expect(isPastUntil(new Date("2027-01-16T05:00:00Z"), "2027-01-15", "America/New_York")).toBe(true);
+    expect(isPastUntil(new Date("2027-01-15T17:00:00Z"), "2027-01-15T17:00:00.000Z")).toBe(false);
+    expect(isPastUntil(new Date("2027-01-15T17:01:00Z"), "2027-01-15T17:00:00.000Z")).toBe(true);
+    expect(isPastUntil(new Date("2099-01-01T00:00:00Z"), undefined)).toBe(false);
   });
 });

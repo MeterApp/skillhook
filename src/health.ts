@@ -24,7 +24,7 @@ import { skillEnvNames } from "./skills.js";
 import { checkEnv, missingEnvNames, secretSetFix } from "./env-check.js";
 import { baseRunEnv, CLAUDE_API_KEY_VARS, claudeConfigDir, withClaudeAuth, withClaudeConfigDir } from "./runners/env.js";
 import { commandParts } from "./runners/types.js";
-import { nextRun } from "./schedule.js";
+import { nextSlot } from "./schedule.js";
 import { userInfo } from "node:os";
 import { lingerStatus, runModeOf, serviceStatus } from "./service.js";
 import { currentExposures, findTailscale, run, tailscaleStatus, which } from "./tailscale.js";
@@ -327,7 +327,7 @@ export async function runHealth(paths: Paths, options: HealthOptions = {}): Prom
   const scheduled = loaded.skills.filter((skill) => skill.schedule && skill.enabled);
   if (scheduled.length) {
     const now = new Date();
-    check("skills", "schedules", "ok", `${scheduled.length} scheduled: ${scheduled.map((s) => `${s.name} (${s.schedule?.cron}, next ${nextRun(s.schedule!.spec, now, s.schedule!.timezone)?.toISOString() ?? "never"})`).join("; ")}`, undefined, { skills: scheduled.map((s) => s.name) });
+    check("skills", "schedules", "ok", `${scheduled.length} scheduled: ${scheduled.map((s) => `${s.name} (${s.schedule?.cron}, next ${nextSlot(s.schedule!, now)?.toISOString() ?? "never"})`).join("; ")}`, undefined, { skills: scheduled.map((s) => s.name) });
     if (process.platform === "darwin") {
       const sleep = await macSleepMinutes();
       if (sleep === undefined) check("skills", "sleep", "skip", "could not read pmset; schedules only fire while the machine is awake");

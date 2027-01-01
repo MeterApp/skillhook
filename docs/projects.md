@@ -226,7 +226,8 @@ A `skill:` hook inherits its SKILL.md's schedule; `schedule: false` on the hook 
 
 - a script a `run:` names (`$SKILLHOOK_SKILL_DIR/…`, or a relative path when the hook runs in the repository) that is not in the repository;
 - a `cwd` or a command that spells out one person's home directory (`/Users/<name>/…`, `/home/<name>/…`), which exists on no other machine;
-- a webhook with `auth: none` that `allow_ips` does not limit to `localhost`.
+- a webhook with `auth: none` that `allow_ips` does not limit to `localhost`;
+- a scheduled hook that reads like a pilot, trial, experiment, campaign, study or canary and never ends ([schedules.md](schedules.md#ending-a-schedule)).
 
 Run it in CI and in a pre-commit hook, so the next edit, a person's or an agent's, is checked before it reaches the machines:
 

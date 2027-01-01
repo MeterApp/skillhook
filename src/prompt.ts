@@ -138,6 +138,15 @@ function describeLifetime(input: PromptInput): string[] {
   ];
 }
 
+/** A schedule that may end itself tells its runs how: this machine's own (`schedule.stop_when_done`) or a Cloud timer's (`_cloud_schedule` in the payload). */
+function describeScheduleEnd(input: PromptInput): string[] {
+  const { trigger, payload } = input.event;
+  const own = trigger === "schedule" && input.skill.schedule?.stop_when_done === true;
+  const timer = trigger === "api" && getPath(payload, "_cloud_schedule.stop_when_done") === true;
+  if (!own && !timer) return [];
+  return [`- This schedule ends when its work is done. When no later run can change the result (the sample is complete, the question is answered, the date has passed), also report \`"schedule_done": true\` with the outcome and give the final result in the summary: no more runs start. Leave it out while another run could still learn something.`];
+}
+
 /** When and how to put something to a person, so that the inbox holds decisions and not repeats. */
 function describeAsking(input: PromptInput): string[] {
   const bin = input.bin ?? "skillhook";
@@ -167,6 +176,7 @@ export function buildGuardrails(input: PromptInput): string {
     ...describeAsking(input),
     ...describeAgentApi(input),
     ...describeResume(input),
+    ...describeScheduleEnd(input),
     ...(input.research ? [input.research] : []),
   ].join("\n");
 }

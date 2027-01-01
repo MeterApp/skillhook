@@ -14,7 +14,7 @@ import { bool, CommandError, list, num, str, UsageError, type Ctx } from "./shar
 export const JOB_USAGE = `Usage (inside a run; the job comes from $SKILLHOOK_JOB_ID and $SKILLHOOK_JOB_DIR, or --job <id>):
   skillhook job progress "<what you are doing>" [--title "<what this job is about>"] [--state working|blocked] [--percent N] [--step NAME]
   skillhook job ask "<question>" [--option A]... [--recommended A] [--multiple] [--context TEXT] [--wait SECONDS]   wait for a person's answer; prints JSON, exit 3 when none came
-  skillhook job outcome <${REPORTABLE_OUTCOMES.join("|")}> [--headline "<the result in one line>"] [--summary TEXT] [--title TEXT] [--link LINK]... [--links JSON] [--option A]... [--recommended A] [--multiple] [--data JSON]
+  skillhook job outcome <${REPORTABLE_OUTCOMES.join("|")}> [--headline "<the result in one line>"] [--summary TEXT] [--title TEXT] [--link LINK]... [--links JSON] [--option A]... [--recommended A] [--multiple] [--schedule-done] [--data JSON]
   skillhook job note "<text>"
   skillhook job context
 
@@ -78,7 +78,7 @@ export async function jobCommand(ctx: Ctx): Promise<number> {
       const extraLinks = parseJsonFlag(ctx, "links");
       if (extraLinks !== undefined && !Array.isArray(extraLinks)) throw new UsageError("--links must be a JSON array", JOB_USAGE);
       const data = parseJsonFlag(ctx, "data");
-      const response = buildResponse({ outcome, summary, headline: str(ctx.flags, "headline"), title: str(ctx.flags, "title"), links: [...links, ...((extraLinks as unknown[] | undefined) ?? [])], options: list(ctx.flags, "option"), recommended: str(ctx.flags, "recommended"), multiple: bool(ctx.flags, "multiple"), data });
+      const response = buildResponse({ outcome, summary, headline: str(ctx.flags, "headline"), title: str(ctx.flags, "title"), links: [...links, ...((extraLinks as unknown[] | undefined) ?? [])], options: list(ctx.flags, "option"), recommended: str(ctx.flags, "recommended"), multiple: bool(ctx.flags, "multiple"), schedule_done: bool(ctx.flags, "schedule-done"), data });
       const file = path.join(dir, RESPONSE_FILE);
       writeJsonFile(file, response);
       recordOutcome(dir, outcome, summary, { title: response.title, headline: response.headline });

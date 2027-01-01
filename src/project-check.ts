@@ -47,6 +47,17 @@ function machineSpecific(value: string | undefined): boolean {
   return typeof value === "string" && /^\/(?:Users|home)\/[^/]+\//.test(value);
 }
 
+const TRIAL_RE = /(?:^|[^a-z])(?:pilot|trial|experiment|campaign|study|canary)(?:[^a-z]|$)/i;
+
+/** Work that is meant to be over some day, on a schedule that never is: it keeps running, and costing, long after its answer. */
+function endlessTrial(skill: Skill): boolean {
+  const schedule = skill.schedule;
+  const declared = skill.config.schedule;
+  // Written down either way, `stop_when_done` is an answer: false says the work is ongoing.
+  const answered = typeof declared === "object" && declared.stop_when_done !== undefined;
+  return schedule !== undefined && skill.enabled && !schedule.until && !schedule.max_runs && !answered && TRIAL_RE.test(`${skill.name} ${skill.description}`);
+}
+
 export function checkProject(project: LoadedProject): ProjectCheck {
   const result: ProjectCheck = { file: project.file, hooks: project.hooks.map((h) => h.name), errors: [...project.errors], warnings: [] };
   if (project.error) {
@@ -65,6 +76,7 @@ export function checkProject(project: LoadedProject): ProjectCheck {
     // auth: none limited to this machine (allow_ips: [localhost]) is the usual way local scripts start a hook.
     const localOnly = (skill.auth.allow_ips ?? []).length > 0 && (skill.auth.allow_ips ?? []).every((ip) => ["localhost", "127.0.0.1", "::1"].includes(ip));
     if (skill.webhook && skill.auth.type === "none" && !localOnly) warn(skill.name, "auth: none on a webhook: anyone with the URL can start it. Leave auth out (a bearer token is generated at link time), name the provider's scheme, or set webhook: false for a scheduled hook.");
+    if (endlessTrial(skill)) warn(skill.name, "reads like a pilot, trial or campaign, but its schedule never ends. Set schedule.until, schedule.max_runs or schedule.stop_when_done (stop_when_done: false when it really is ongoing).");
     const cwd = raw[skill.name]?.cwd;
     if (machineSpecific(cwd)) warn(skill.name, `cwd ${cwd} names one person's home directory; use ~/… or a path relative to the repository so the hook runs on any machine.`);
     for (const script of scriptsOf(skill, project.dir)) {

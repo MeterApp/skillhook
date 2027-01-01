@@ -86,8 +86,18 @@ describe("response files and outcomes", () => {
     const plain = parseSkillDocument("---\nname: d\ndescription: d\nskillhook:\n  response:\n    mode: structured\n---\nb", "/tmp/d");
     expect(responseSchemaFor(plain)).toBe(DEFAULT_RESPONSE_SCHEMA);
     expect((DEFAULT_RESPONSE_SCHEMA.required as string[]).sort()).toEqual(["outcome", "summary"]);
-    expect(Object.keys(DEFAULT_RESPONSE_SCHEMA.properties as object)).toEqual(["outcome", "title", "headline", "summary", "links", "options", "recommended", "multiple", "data"]);
+    expect(Object.keys(DEFAULT_RESPONSE_SCHEMA.properties as object)).toEqual(["outcome", "title", "headline", "summary", "links", "options", "recommended", "multiple", "schedule_done", "data"]);
     const custom = parseSkillDocument("---\nname: d\ndescription: d\nskillhook:\n  response:\n    mode: structured\n    schema:\n      type: object\n      properties:\n        ticket: { type: string }\n---\nb", "/tmp/d");
     expect(responseSchemaFor(custom)).toEqual({ type: "object", properties: { ticket: { type: "string" } } });
+  });
+});
+
+describe("schedule_done", () => {
+  it("is kept only when it is exactly true, and never read from a custom schema", () => {
+    expect(parseResponseObject({ outcome: "completed", summary: "s", schedule_done: true }, { ok: true })?.schedule_done).toBe(true);
+    expect(parseResponseObject({ outcome: "completed", summary: "s", schedule_done: "true" }, { ok: true })).not.toHaveProperty("schedule_done");
+    expect(parseResponseObject({ schedule_done: true }, { ok: true })).not.toHaveProperty("schedule_done");
+    expect(buildResponse({ outcome: "completed", summary: "s", schedule_done: true }).schedule_done).toBe(true);
+    expect(buildResponse({ outcome: "completed", summary: "s", schedule_done: false })).not.toHaveProperty("schedule_done");
   });
 });

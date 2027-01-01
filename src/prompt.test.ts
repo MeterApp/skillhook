@@ -137,3 +137,16 @@ describe("buildPrompt", () => {
     expect(built.prompt).toContain("- trigger: replay");
   });
 });
+
+describe("a schedule that ends when its work is done", () => {
+  const scheduled = (extra: string) => parseSkillDocument(`---\nname: demo\ndescription: d\nskillhook:\n  schedule: { cron: "@daily"${extra} }\n---\nGo.`, "/skills/demo");
+  const rules = (skill: ReturnType<typeof scheduled>, trigger: WebhookEvent["trigger"], payload: unknown = {}) => buildPrompt({ ...input("Go.", payload), skill, event: { ...event(payload), trigger } }).guardrails;
+
+  it("tells only the runs that can end it", () => {
+    expect(rules(scheduled(", stop_when_done: true"), "schedule")).toContain('"schedule_done": true');
+    expect(rules(scheduled(", stop_when_done: true"), "webhook")).not.toContain("schedule_done");
+    expect(rules(scheduled(""), "schedule")).not.toContain("schedule_done");
+    expect(rules(scheduled(""), "api", { _cloud_schedule: { stop_when_done: true } })).toContain('"schedule_done": true');
+    expect(rules(scheduled(""), "webhook", { _cloud_schedule: { stop_when_done: true } })).not.toContain("schedule_done");
+  });
+});
