@@ -266,7 +266,7 @@ export function parseUntilValue(text: string): string | undefined {
     return !Number.isNaN(at.getTime()) && at.toISOString().startsWith(value) ? value : undefined;
   }
   // Without an offset the instant would depend on the machine's own time zone.
-  if (!/T.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)) return undefined;
+  if (!/^\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)) return undefined;
   const at = Date.parse(value);
   return Number.isNaN(at) ? undefined : new Date(at).toISOString();
 }
