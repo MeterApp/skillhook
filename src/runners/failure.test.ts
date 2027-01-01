@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyFailure, FAILURE_KINDS, FallbackSchema, RetrySchema } from "./failure.js";
+import { classifyFailure, outsideStopSignal, FAILURE_KINDS, FallbackSchema, RetrySchema } from "./failure.js";
 
 describe("classifyFailure", () => {
   it("keeps provider capacity separate from incidental MCP OAuth warnings", () => {
@@ -51,5 +51,20 @@ describe("classifyFailure", () => {
     expect(RetrySchema.parse({ attempts: 1, on: ["rate_limit"], backoff_seconds: 0 })).toEqual({ attempts: 1, on: ["rate_limit"], backoff_seconds: 0 });
     expect(RetrySchema.safeParse({ attempts: 4 }).success).toBe(false);
     expect(RetrySchema.safeParse({ attempts: 1, on: ["nope"] }).success).toBe(false);
+  });
+});
+
+describe("outsideStopSignal", () => {
+  it("names the signal that killed a run, as the process's own signal or as 128 + its number", () => {
+    expect(outsideStopSignal({ runner: "claude", exitCode: 143, signal: null })).toBe("SIGTERM");
+    expect(outsideStopSignal({ runner: "codex", exitCode: 137, signal: null })).toBe("SIGKILL");
+    expect(outsideStopSignal({ runner: "shell", exitCode: null, signal: "SIGTERM" })).toBe("SIGTERM");
+  });
+
+  it("leaves real crashes, reported failures and exit codes a shell command passed on alone", () => {
+    expect(outsideStopSignal({ runner: "claude", exitCode: 1, signal: null })).toBeUndefined();
+    expect(outsideStopSignal({ runner: "claude", exitCode: null, signal: "SIGSEGV" })).toBeUndefined();
+    expect(outsideStopSignal({ runner: "claude", exitCode: 143, signal: null, reported: true })).toBeUndefined();
+    expect(outsideStopSignal({ runner: "shell", exitCode: 143, signal: null })).toBeUndefined();
   });
 });

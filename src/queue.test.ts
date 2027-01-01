@@ -420,6 +420,27 @@ describe("JobQueue when the readiness probe hangs", () => {
   });
 });
 
+describe("JobQueue when something else kills a run", () => {
+  it.each([
+    ["claude", [process.execPath, "-e", "console.log('not logged in, half a line of out'); process.exit(143)", "--"], CLAUDE_SKILL],
+    ["shell", undefined, SHELL_SKILL.replace("echo adhoc-ran; cat", () => "echo half >&2; kill -TERM $$")],
+  ] as const)("says a %s run was stopped from outside instead of quoting its last output", async (runner, command, skillMd) => {
+    const paths = tempHome("skillhook-queue-outside-");
+    writeConfigFile(paths, { concurrency: 1, ...(command ? { runners: { claude: { command } } } : {}) });
+    const config = loadConfig(paths);
+    const store = new JobStore(paths.jobsDir, { maxJobs: 100, dedupeWindowSeconds: 60 });
+    const queue = new JobQueue({ store, config, registry: new SkillRegistry(paths.skillsDir), secrets: () => ({}), logger: silentLogger, diskRoom: () => true, diskCheck: async () => {} });
+    try {
+      const { job } = createAdhocJob({ config, store }, { skillMd, payload: {} });
+      queue.enqueue(job);
+      const message = `${runner} was stopped by SIGTERM from outside skillhook`;
+      expect(await queue.waitFor(job.id, 10_000)).toMatchObject({ status: "failed", error: message, failure: { kind: "crash", retryable: true, message } });
+    } finally {
+      await queue.shutdown();
+    }
+  });
+});
+
 describe("JobQueue when the disk is full", () => {
   it.each(["running", "succeeded"])("contains ENOSPC while writing %s, then records one finish without rerunning the job", async (phase) => {
     const paths = tempHome("skillhook-queue-write-");

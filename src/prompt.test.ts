@@ -56,6 +56,7 @@ describe("buildPrompt", () => {
     expect(built.guardrails).toContain('"demo" skill');
     expect(built.guardrails).toContain("/jobs/j1/payload.json");
     expect(built.guardrails).toContain("Never print the environment");
+    expect(built.guardrails).toContain("Stop only processes you started");
   });
 
   it("does not append when the body places the payload itself", () => {
