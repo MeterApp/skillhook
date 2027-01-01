@@ -7,6 +7,7 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 - `skillhook service install` works on Windows. The server runs without a window, so closing the terminal no longer stops it. It starts when you sign in and again when it exits. It needs no administrator rights and stops when you sign out. `status`, `restart`, `logs` and `uninstall` work as on macOS and Linux. It replaces the `skillhook` sign-in command you may have added by hand.
 - High host load alone now leaves half the job slots open instead of cutting to a quarter or to one. Builds and CI raise the load average while agents mostly wait on the network. Server stalls and low memory still cut to one slot.
 - The `server was blocked` log line has `during`: up to three things the server was doing in that time (`job list`, `cloud event`, `schedules`, …) with the milliseconds each took. Work without a name is not counted.
+- A run that something other than skillhook killed now fails with `claude was stopped by SIGTERM from outside skillhook`. Before, the error was the last piece of output. Every run is also told to stop only processes it started: on macOS, `pkill` with options after the pattern can kill other agents' jobs.
 
 ## 0.32.1 (2026-12-29)
 

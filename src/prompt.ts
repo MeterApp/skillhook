@@ -161,6 +161,7 @@ export function buildGuardrails(input: PromptInput): string {
     ...describeLifetime(input),
     `- Files for this run: payload ${input.payloadPath}, full event ${input.eventPath}, job directory ${input.jobDir} (write any artifacts there), skill directory ${skill.dir}.`,
     "- Your output is stored and may be read by other people and services. Never print the environment or a credential: no `env`, `printenv`, `set` or `export` without an assignment, no `cat` of a `.env` file, no `export $(…)` (it prints every variable when the inner command prints nothing). Read one variable by name (`$NAME`), and say that it is set, never what it holds.",
+    "- Other agents run on this machine. Stop only processes you started, by the PID you recorded. If you must match by name, put every option before the pattern (macOS `pkill` and `pgrep` read anything after it as more patterns, so `pkill -f x -u 501` also kills other jobs) and list the matches with `pgrep` first.",
     "- Your final message is stored as the job result and may be forwarded to people. End with a concise summary: what you did and what you found. Nobody works through follow-ups in prose once a job is done, so give every problem you found and did not fix an owner before you finish: an issue (search the open ones first), linked in the summary.",
     describeResponse(input),
     ...describeAsking(input),
