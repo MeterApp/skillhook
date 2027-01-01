@@ -91,7 +91,7 @@ Unknown top-level keys are allowed. Unknown keys inside `skillhook:` are rejecte
 | `agent_api` | `mcp` \| `cli` \| `none` | `mcp` (`cli` for `runner: shell`) | How the running agent reaches the job API (progress reports, asking a person, the outcome): `mcp` injects a per-run MCP server with `job_*` tools, `cli` relies on `skillhook job …` (always available), `none` mentions neither. See [Reporting progress and asking a person](#reporting-progress-and-asking-a-person). |
 | `human_wait_seconds` | integer 1–86400 | 300 | How long `job_ask_human` / `skillhook job ask` waits for a person's answer by default. The job's timeout clock is paused meanwhile. |
 | `enabled` | boolean | `true` | `false` makes the webhook answer `404 unknown_skill`; `skills list` shows `(disabled)`. |
-| `schedule` | string, object or `false` | none | Also run on a cron schedule: `"5 * * * *"` (UTC) or `{ cron, timezone, catch_up, overlap, payload }`; `false` cancels a schedule inherited from a SKILL.md. See [schedules.md](schedules.md). |
+| `schedule` | string, object or `false` | none | Also run on a cron schedule: `"5 * * * *"` (UTC) or `{ cron, timezone, catch_up, overlap, payload, until, max_runs, stop_when_done }`; `false` cancels a schedule inherited from a SKILL.md. See [schedules.md](schedules.md). |
 | `webhook` | boolean | `true` | `false` makes a scheduled skill schedule-only: `POST /hooks/<name>` answers `404 schedule_only` and no secret is required. |
 
 Precedence for `runner`, `model`, `effort` and `cwd`: an explicit override (`skillhook run --model …`, the `POST /skills/<name>/run` body, the MCP `run_skill` tool) beats the skill, which beats `defaults` in `skillhook.json`. `timeout_seconds` comes from the skill or the config defaults.
@@ -384,6 +384,7 @@ The agent reports it by writing `response.json` in the job directory (`{{respons
 | `headline` | The result in one line (at most 280 characters): what a list shows first. |
 | `links` | Where to look, at most 50: bare URLs, or `{url, title, kind}` with `kind` one of `source` (what started the run: the Sentry issue, the GitHub issue or pull request, the Granola meeting, the Slack thread), `pull_request`, `commit`, `issue` (an issue, ticket or task it opened or updated), `message` (a Slack message, an email, a comment), `document`, `deploy` (a deployment or preview), `test` (how to check the result: a CI run, a preview to try, a test report), `log` (logs, traces, a dashboard), `result` (the result itself when it lives elsewhere), `other`. Without a kind, Skillhook Cloud guesses one from the URL. |
 | `options`, `recommended`, `multiple` | With `needs_human`: the choices a person can pick from (at most 20 labels of up to 200 characters), the one the agent suggests, and whether several may be picked. Skillhook Cloud shows them as buttons; the pick is the answer that resumes the session (several picks are one per line). |
+| `schedule_done` | `true` when no later run can change the result. Ends the schedule that started the run if it set `stop_when_done` ([schedules.md](schedules.md#ending-a-schedule)); otherwise it changes nothing. |
 | `data` | Structured details for other systems. |
 
 The object becomes `job.response`, its outcome `job.outcome` and its title `job.title`, and all of them are in the `?wait=` response, in `GET /jobs?outcome=needs_human`, in `skillhook jobs list --outcome needs_human` and in the MCP `list_jobs` tool. Fields a custom `response.schema` defines are kept as `data` and never read as a title, links or choices. A shell command that exits 0 counts as `completed` unless it writes `response.json`.
@@ -408,7 +409,7 @@ Nobody watches an unattended run, but the agent is not cut off: every job has a 
 |---|---|---|
 | Progress | `job_progress {message, title?, state?: working\|blocked, percent?, step?}` | `$SKILLHOOK_BIN job progress "<message>" [--title T] [--state blocked] [--percent N] [--step S]` |
 | Ask a person | `job_ask_human {question, options?, recommended?, multiple?, context?, wait_seconds?}` → `{answered, answer, option, options?, by}` | `$SKILLHOOK_BIN job ask "<question>" [--option A]... [--recommended A] [--multiple] [--context TEXT] [--wait S]` (prints JSON; exit code 3 when no answer came) |
-| Outcome | `job_set_outcome {outcome, headline?, summary, title?, links?, options?, recommended?, multiple?, data?}` (same as writing `response.json`) | `$SKILLHOOK_BIN job outcome <outcome> [--headline H] [--summary S] [--title T] [--link LINK]... [--links JSON] [--option A]... [--recommended A] [--multiple] [--data JSON]` |
+| Outcome | `job_set_outcome {outcome, headline?, summary, title?, links?, options?, recommended?, multiple?, schedule_done?, data?}` (same as writing `response.json`) | `$SKILLHOOK_BIN job outcome <outcome> [--headline H] [--summary S] [--title T] [--link LINK]... [--links JSON] [--option A]... [--recommended A] [--multiple] [--schedule-done] [--data JSON]` |
 | Note | `job_note {text}` | `$SKILLHOOK_BIN job note "<text>"` |
 | Context | `job_context {}`: the job, the files, earlier questions and answers | `$SKILLHOOK_BIN job context` |
 

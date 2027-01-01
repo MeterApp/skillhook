@@ -52,7 +52,7 @@ Start from an example when one is close — `skillhook skills examples`, then `s
 | `agent_api` | how the agent reaches the job API while it runs (progress, asking a person, the outcome): `mcp` injects `job_*` tools, `cli` relies on `skillhook job …`, `none` mentions neither | `mcp` (`cli` for `runner: shell`) |
 | `human_wait_seconds` | how long one `job_ask_human` / `skillhook job ask` waits for a person; the timeout clock pauses meanwhile | 300 |
 | `enabled` | `false` takes the URL offline (404) without deleting the skill | `true` |
-| `schedule` | run on a cron schedule too: `"*/30 * * * *"` (UTC) or `{ cron, timezone, catch_up: latest\|all\|none, overlap: skip\|queue, payload }`; `false` cancels one inherited from a SKILL.md | none |
+| `schedule` | run on a cron schedule too: `"*/30 * * * *"` (UTC) or `{ cron, timezone, catch_up: latest\|all\|none, overlap: skip\|queue, payload, until, max_runs, stop_when_done }`; `false` cancels one inherited from a SKILL.md | none |
 | `webhook` | `false` = schedule-only: no URL (`404 schedule_only`), no secret needed | `true` |
 
 Unknown keys fail validation and the skill stops routing — `skillhook skills validate <name>` tells you.
@@ -102,7 +102,7 @@ If the body never mentions `payload`, skillhook appends a `# Webhook event` sect
 
 ## Schedules
 
-Work with no trigger (a sweep of overdue items, a weekday digest, a weekly report) gets a `schedule:` (`cron`, `timezone`, `catch_up`, `overlap`) instead of, or next to, its webhook; `webhook: false` makes it schedule-only. Write the body around `{{payload.scheduled_for}}` and say what "now" means for the task. Test with `skillhook schedules next <name>` and `skillhook schedules run <name> --wait 60`. The block, the payload a schedule sends and how slots fire are in [references/reference.md](references/reference.md#schedules).
+Work with no trigger (a sweep of overdue items, a weekday digest, a weekly report) gets a `schedule:` (`cron`, `timezone`, `catch_up`, `overlap`) instead of, or next to, its webhook; `webhook: false` makes it schedule-only. A pilot or campaign needs an end (`until`, `max_runs` or `stop_when_done`). Write the body around `{{payload.scheduled_for}}` and say what "now" means for the task. Test with `skillhook schedules run <name> --wait 60`. Details: [references/reference.md](references/reference.md#schedules).
 
 ## `when` filters and `dedupe`
 

@@ -961,6 +961,18 @@
                       "type": "string"
                     },
                     "additionalProperties": {}
+                  },
+                  "until": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "max_runs": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000000
+                  },
+                  "stop_when_done": {
+                    "type": "boolean"
                   }
                 },
                 "required": [

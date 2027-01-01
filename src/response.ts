@@ -32,6 +32,8 @@ export interface JobResponse {
   recommended?: string;
   /** The person may pick several options. */
   multiple?: boolean;
+  /** The schedule that started this run has done its work: no later run can change the result. Ends it when it set `stop_when_done`. */
+  schedule_done?: true;
   /** Structured details for other systems; capped inline, complete in `response.json`. */
   data?: unknown;
 }
@@ -71,6 +73,7 @@ export const DEFAULT_RESPONSE_SCHEMA: Record<string, unknown> = {
     options: { type: "array", items: { type: "string" }, maxItems: OPTIONS_MAX, description: "With needs_human: the choices a person can pick from; their pick resumes this session" },
     recommended: { type: "string", description: "The option you suggest" },
     multiple: { type: "boolean", description: "The person may pick several options" },
+    schedule_done: { type: "boolean", description: "Only for a schedule that says it ends when its work is done: true when no later run can change the result" },
     data: { type: "object", description: "Structured details for other systems", additionalProperties: true },
   },
   required: ["outcome", "summary"],
@@ -94,7 +97,7 @@ export function parseResponseObject(value: unknown, fallback: { ok: boolean; res
   const title = standard ? cleanLine(value.title, TITLE_MAX) : undefined;
   const headline = standard ? cleanLine(value.headline, HEADLINE_MAX) : undefined;
   const links = standard ? normalizeLinks(value.links) : undefined;
-  const response: JobResponse = { outcome, ...(title ? { title } : {}), ...(headline ? { headline } : {}), summary, ...(links ? { links } : {}), ...(standard ? normalizeChoices(value) : {}) };
+  const response: JobResponse = { outcome, ...(title ? { title } : {}), ...(headline ? { headline } : {}), summary, ...(links ? { links } : {}), ...(standard ? normalizeChoices(value) : {}), ...(standard && value.schedule_done === true ? { schedule_done: true } : {}) };
   const data = value.data !== undefined ? value.data : standard ? undefined : value;
   if (data !== undefined) {
     const text = JSON.stringify(data);
@@ -112,6 +115,7 @@ export interface ReportInput {
   options?: string[];
   recommended?: string;
   multiple?: boolean;
+  schedule_done?: boolean;
   data?: unknown;
 }
 
@@ -123,7 +127,7 @@ export function buildResponse(input: ReportInput): JobResponse {
   const title = cleanLine(input.title, TITLE_MAX);
   const headline = cleanLine(input.headline, HEADLINE_MAX);
   const links = normalizeLinks(input.links);
-  return { outcome: input.outcome, ...(title ? { title } : {}), ...(headline ? { headline } : {}), summary: truncate(input.summary, SUMMARY_MAX), ...(links ? { links } : {}), ...normalizeChoices(input), ...(input.data !== undefined ? { data: input.data } : {}) };
+  return { outcome: input.outcome, ...(title ? { title } : {}), ...(headline ? { headline } : {}), summary: truncate(input.summary, SUMMARY_MAX), ...(links ? { links } : {}), ...normalizeChoices(input), ...(input.schedule_done === true ? { schedule_done: true as const } : {}), ...(input.data !== undefined ? { data: input.data } : {}) };
 }
 
 /** The parsed `response.json` of a job directory, or undefined when absent, too large or not JSON. */

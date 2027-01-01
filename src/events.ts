@@ -11,7 +11,7 @@ import type { Logger } from "./logger.js";
 import type { JobAnswer, JobQuestion, ProgressEntry } from "./progress.js";
 import type { RunnerReadiness } from "./readiness.js";
 import type { Config, RunnerName } from "./config.js";
-import type { SkipReason } from "./scheduler.js";
+import type { EndReason, SkipReason } from "./scheduler.js";
 import type { ServerState } from "./server.js";
 import type { SkillSource } from "./skills.js";
 import { errorMessage, nowIso } from "./util.js";
@@ -38,6 +38,8 @@ export interface EventMap {
   "schedule.registered": { skill: string; cron: string; timezone: string; next_due: string | null };
   "schedule.fired": { skill: string; slot: string; job: JobRecord; caught_up: boolean };
   "schedule.skipped": { skill: string; slot: string; reason: SkipReason };
+  /** The schedule fires no more: its `until` passed, it ran `max_runs` times, or a run reported `schedule_done` (`job`) and it set `stop_when_done`. */
+  "schedule.ended": { skill: string; reason: EndReason; job: string | null };
   /** Noticed by the registry on `get()` / `list()` once it has been primed by a first `list()`. `definition_sha256` is the content hash of the skill as it now is (null when it was removed or has no definition), so the cloud knows whether it already holds the text. */
   "skill.changed": { name: string; action: "added" | "changed" | "removed"; source: SkillSource; definition_sha256: string | null };
   /** The cloud-managed skills of this machine were reconciled with what Skillhook Cloud assigns to it (on connect, every snapshot interval, or on `skills.sync`). */
@@ -56,7 +58,7 @@ export interface EventMap {
 
 export type EventType = keyof EventMap;
 
-export const EVENT_TYPES: EventType[] = ["server.started", "server.stopping", "server.capacity", "delivery.received", "job.queued", "job.started", "job.updated", "job.cancelled", "job.finished", "job.progress", "job.waiting_human", "job.answered", "schedule.registered", "schedule.fired", "schedule.skipped", "skill.changed", "skills.synced", "health.changed", "runners.changed", "account.changed", "account.updated", "config.changed"];
+export const EVENT_TYPES: EventType[] = ["server.started", "server.stopping", "server.capacity", "delivery.received", "job.queued", "job.started", "job.updated", "job.cancelled", "job.finished", "job.progress", "job.waiting_human", "job.answered", "schedule.registered", "schedule.fired", "schedule.skipped", "schedule.ended", "skill.changed", "skills.synced", "health.changed", "runners.changed", "account.changed", "account.updated", "config.changed"];
 
 export interface SkillhookEvent<K extends EventType = EventType> {
   /** Increases by one per event in this process; `GET /events` sends it as the SSE id. */

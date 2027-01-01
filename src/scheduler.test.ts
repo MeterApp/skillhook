@@ -332,3 +332,88 @@ describe("Scheduler", () => {
     await h.close();
   });
 });
+
+describe("Scheduler end", () => {
+  const RESPOND = (response: object) => SHELL(`printf '%s' '${JSON.stringify(response)}' > "$SKILLHOOK_RESPONSE_PATH"`);
+  const DONE = RESPOND({ outcome: "completed", summary: "final", schedule_done: true });
+  const schedule = (extra: string) => `  schedule: { cron: "* * * * *", ${extra} }\n`;
+  const ended = (h: ReturnType<typeof harness>) => {
+    const seen: unknown[] = [];
+    h.events.onAny((event) => event.type === "schedule.ended" && seen.push(event.data));
+    return seen;
+  };
+  const fireAt = async (h: ReturnType<typeof harness>, iso: string) => {
+    h.setClock(iso);
+    const { fired } = h.scheduler.tick();
+    for (const job of fired) await h.finished(job);
+    return fired.length;
+  };
+
+  it("ends when a run says it is done, once, and resumes from the next slot", async () => {
+    const h = harness({ study: `description: s\n${DONE}${schedule("stop_when_done: true")}` });
+    const events = ended(h);
+    h.scheduler.start();
+    expect(await fireAt(h, "2026-09-23T10:01:02Z")).toBe(1);
+    const job = h.scheduler.status()[0]?.last_job;
+    expect(h.scheduler.status()[0]).toMatchObject({ next_due: null, last_status: "succeeded", ended: { reason: "done", job } });
+    expect(await fireAt(h, "2026-09-23T10:04:02Z")).toBe(0);
+    expect(events).toEqual([{ skill: "study", reason: "done", job }]);
+    expect(readScheduleStates(h.paths.jobsDir).study?.ended).toMatchObject({ reason: "done" });
+    expect(h.scheduler.resume("study")).toMatchObject({ ended: null, next_due: "2026-09-23T10:05:00.000Z" });
+    expect(await fireAt(h, "2026-09-23T10:04:30Z")).toBe(0);
+    expect(await fireAt(h, "2026-09-23T10:05:02Z")).toBe(1);
+    return h.close();
+  });
+
+  it("ignores the report without stop_when_done, and from a run that failed", async () => {
+    const h = harness({
+      monitor: `description: m\n${DONE}  schedule: "* * * * *"\n`,
+      broken: `description: b\n${RESPOND({ outcome: "failed", summary: "no", schedule_done: true })}${schedule("stop_when_done: true")}`,
+    });
+    h.scheduler.start();
+    expect(await fireAt(h, "2026-09-23T10:01:02Z")).toBe(2);
+    expect(h.scheduler.status().map((s) => s.ended)).toEqual([null, null]);
+    expect(await fireAt(h, "2026-09-23T10:02:02Z")).toBe(2);
+    return h.close();
+  });
+
+  it("fires max_runs times, also when catching up, and again after a resume", async () => {
+    const h = harness({ trial: `description: t\n${SHELL("echo x")}${schedule("max_runs: 3, catch_up: all, overlap: queue")}` });
+    const events = ended(h);
+    h.scheduler.start();
+    expect(await fireAt(h, "2026-09-23T10:01:02Z")).toBe(1);
+    expect(await fireAt(h, "2026-09-23T10:09:02Z")).toBe(2);
+    expect(h.scheduler.status()[0]).toMatchObject({ runs: 3, max_runs: 3, next_due: null, ended: { reason: "max_runs" } });
+    expect(await fireAt(h, "2026-09-23T10:12:02Z")).toBe(0);
+    expect(events).toEqual([{ skill: "trial", reason: "max_runs", job: null }]);
+    expect(h.scheduler.resume("trial")).toMatchObject({ runs: 0, ended: null });
+    expect(await fireAt(h, "2026-09-23T10:13:02Z")).toBe(1);
+    return h.close();
+  });
+
+  it("starts again without a burst when max_runs is raised", async () => {
+    const h = harness({ trial: `description: t\n${SHELL("echo x")}${schedule("max_runs: 1, catch_up: all")}` });
+    h.scheduler.start();
+    expect(await fireAt(h, "2026-09-23T10:01:02Z")).toBe(1);
+    expect(await fireAt(h, "2026-09-23T10:20:02Z")).toBe(0);
+    writeSkill(h.paths, "trial", `description: t\n${SHELL("echo x")}${schedule("max_runs: 20, catch_up: all")}`);
+    expect(await fireAt(h, "2026-09-23T10:21:02Z")).toBe(1);
+    expect(h.scheduler.status()[0]).toMatchObject({ runs: 2, ended: null });
+    return h.close();
+  });
+
+  it("fires nothing after until, still catches up a slot from before it, and a resume cannot lift it", async () => {
+    const h = harness({ campaign: `description: c\n${SHELL("echo x")}${schedule('until: "2026-09-23T10:03:00Z"')}` });
+    const events = ended(h);
+    h.scheduler.start();
+    expect(h.scheduler.status()[0]).toMatchObject({ next_due: "2026-09-23T10:01:00.000Z", until: "2026-09-23T10:03:00.000Z" });
+    // The machine slept from 10:00 to 10:07.
+    expect(await fireAt(h, "2026-09-23T10:07:02Z")).toBe(1);
+    expect(await fireAt(h, "2026-09-23T10:08:02Z")).toBe(0);
+    expect(await fireAt(h, "2026-09-23T10:09:02Z")).toBe(0);
+    expect(h.scheduler.status()[0]).toMatchObject({ next_due: null, ended: { reason: "until" } });
+    expect(events).toEqual([{ skill: "campaign", reason: "until", job: null }]);
+    expect(() => h.scheduler.resume("campaign")).toThrow(ScheduleControlError);
+    return h.close();
+  });
+});

@@ -54,3 +54,14 @@ describe("projects check", () => {
     expect(warnings).toEqual(["sync: runs scripts/sycn.mjs, which", "open: auth: none on", "pinned: cwd /Users/someone/dev/repo names", "pinned: the command names"]);
   });
 });
+
+describe("projects check: schedules without an end", () => {
+  const warned = (name: string, schedule: string) => checkProject(loadProject(repo(`hooks:\n  ${name}:\n    run: echo hi\n    webhook: false\n    schedule: ${schedule}\n`))).warnings.map((w) => w.name);
+
+  it("warns about a pilot that never ends, and takes any limit or an explicit no as an answer", () => {
+    expect(warned("invite-pilot", '"17 * * * *"')).toEqual(["invite-pilot"]);
+    for (const answer of ["until: 2027-01-15", "max_runs: 5", "stop_when_done: true", "stop_when_done: false"]) expect(warned("invite-pilot", `{ cron: "17 * * * *", ${answer} }`)).toEqual([]);
+    expect(warned("pilots-lounge-health", '"17 * * * *"')).toEqual([]);
+    expect(warned("nightly-sweep", '"17 * * * *"')).toEqual([]);
+  });
+});

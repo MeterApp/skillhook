@@ -11,7 +11,7 @@ import type { Logger } from "./logger.js";
 import { createManualJob } from "./ops.js";
 import type { JobQueue } from "./queue.js";
 import type { SkillRegistry } from "./registry.js";
-import { nextRun, previousRun, slotKey } from "./schedule.js";
+import { isPastUntil, nextSlot, previousRun, slotKey } from "./schedule.js";
 import type { NormalizedSchedule, Skill } from "./skills.js";
 import { errorMessage, isPlainObject, isValidSkillName, readJsonFileOr, writeJsonFile } from "./util.js";
 import { syncWork } from "./sync-work.js";
@@ -35,6 +35,18 @@ export interface ScheduleState {
   skipped?: number;
   /** Set while the schedule is paused (`skillhook schedules pause`, `POST /schedules/<name>/pause`, the cloud's `schedule.pause`). Lives here, not in the skill's file, so a repository pull or a restart keeps it. */
   paused?: SchedulePause;
+  /** How often the schedule has fired, counted while it has `max_runs`. */
+  runs?: number;
+  /** Set once the schedule has ended; see `activeEnd` for whether it still holds. */
+  ended?: ScheduleEnd;
+}
+/** Why a schedule fires no more: its `until` passed, it fired `max_runs` times, or a run reported `schedule_done`. */
+export type EndReason = "until" | "max_runs" | "done";
+export interface ScheduleEnd {
+  at: string;
+  reason: EndReason;
+  /** The run that reported it done. */
+  job?: string;
 }
 /** Who paused a schedule, why, and until when (absent: until someone resumes it). */
 export interface SchedulePause {
@@ -61,6 +73,13 @@ export interface ScheduleStatus {
   skipped: number;
   /** Set while the schedule is paused; its slots pass without a job and are not caught up on resume. */
   paused: SchedulePause | null;
+  until: string | null;
+  max_runs: number | null;
+  /** Times fired so far, counted while the schedule has `max_runs`. */
+  runs: number;
+  stop_when_done: boolean;
+  /** Set once the schedule fires no more; changing the limit that ended it, or a resume, starts it again. */
+  ended: ScheduleEnd | null;
 }
 
 export type SkipReason = "in_flight" | "caught_up" | "too_old" | "duplicate";
@@ -103,12 +122,25 @@ export function activePause(state: ScheduleState | undefined, now = new Date()):
   return paused;
 }
 
+/**
+ * The end in force: none when the limit behind it was since raised or removed. `until` and `max_runs` are read from
+ * the schedule itself, so a later date or a higher count in the file is all it takes to start it again.
+ */
+export function activeEnd(schedule: NormalizedSchedule, state: ScheduleState | undefined, now = new Date()): ScheduleEnd | undefined {
+  const ended = state?.ended;
+  if (ended?.reason === "done" && schedule.stop_when_done) return ended;
+  if (schedule.max_runs !== undefined && (state?.runs ?? 0) >= schedule.max_runs) return ended?.reason === "max_runs" ? ended : { at: now.toISOString(), reason: "max_runs" };
+  if (isPastUntil(now, schedule.until, schedule.timezone)) return ended?.reason === "until" ? ended : { at: now.toISOString(), reason: "until" };
+  return undefined;
+}
+
 export function scheduleStatus(skill: Skill, state: ScheduleState | undefined, now = new Date()): ScheduleStatus | undefined {
   const schedule = skill.schedule;
   if (!schedule) return undefined;
   const paused = activePause(state, now);
   const from = paused?.until ? new Date(Math.max(now.getTime(), Date.parse(paused.until) - 1)) : now;
-  const next = skill.enabled && !(paused && !paused.until) ? nextRun(schedule.spec, from, schedule.timezone) : undefined;
+  const ended = activeEnd(schedule, state, now);
+  const next = skill.enabled && !ended && !(paused && !paused.until) ? nextSlot(schedule, from) : undefined;
   return {
     skill: skill.name,
     cron: schedule.cron,
@@ -124,6 +156,11 @@ export function scheduleStatus(skill: Skill, state: ScheduleState | undefined, n
     last_status: state?.last_status ?? null,
     skipped: state?.skipped ?? 0,
     paused: paused ?? null,
+    until: schedule.until ?? null,
+    max_runs: schedule.max_runs ?? null,
+    runs: state?.runs ?? 0,
+    stop_when_done: schedule.stop_when_done,
+    ended: ended ?? null,
   };
 }
 
@@ -172,6 +209,20 @@ function requireScheduled(registry: SkillRegistry, name: string): Skill {
   return skill;
 }
 
+/** Lifts a pause and an end. A passed `until` is the schedule's own text, so only a later date there can lift it. */
+function applyResume(skill: Skill, state: ScheduleState, now: Date): void {
+  const schedule = skill.schedule as NormalizedSchedule;
+  const ended = activeEnd(schedule, state, now);
+  if (ended?.reason === "until") throw new ScheduleControlError("conflict", `the schedule of "${skill.name}" ended on ${schedule.until}; set a later \`until\` where it is declared`);
+  if (ended) {
+    delete state.ended;
+    delete state.runs;
+  }
+  // The slots that passed meanwhile are gone: the schedule picks up at its next slot.
+  if (ended || state.paused) state.last_slot = now.toISOString();
+  delete state.paused;
+}
+
 /**
  * Pause or resume with no server running: the state file is written directly (a running server owns it in memory, so
  * the CLI goes through `POST /schedules/<name>/pause` instead). Returns the schedule's new status.
@@ -181,7 +232,7 @@ export function setPauseOffline(input: { registry: SkillRegistry; jobsDir: strin
   const states = readScheduleStates(input.jobsDir);
   const state = stateFor(states, name);
   if (pause) state.paused = buildPause(input.registry, name, pause, now);
-  else delete state.paused;
+  else applyResume(skill, state, now);
   writeJsonFile(scheduleStateFile(input.jobsDir), states);
   return scheduleStatus(skill, state, now) as ScheduleStatus;
 }
@@ -226,8 +277,11 @@ export class Scheduler {
   private readonly onFinished = (job: JobRecord): void => {
     if (job.trigger !== "schedule") return;
     const state = this.states[job.skill];
-    if (!state || state.last_job !== job.id) return;
-    state.last_status = job.status;
+    if (!state) return;
+    const done = job.status === "succeeded" && job.outcome !== "failed" && job.response?.schedule_done === true && this.stopsWhenDone(job.skill);
+    if (state.last_job === job.id) state.last_status = job.status;
+    else if (!done) return;
+    if (done && !state.ended) this.end(job.skill, state, { at: this.now().toISOString(), reason: "done", job: job.id });
     this.save();
   };
 
@@ -253,6 +307,22 @@ export class Scheduler {
 
   private now(): Date {
     return this.deps.now?.() ?? new Date();
+  }
+
+  /** Read at the moment a run finishes: the skill may have changed, or gone, while it ran. */
+  private stopsWhenDone(name: string): boolean {
+    try {
+      return this.deps.registry.get(name)?.schedule?.stop_when_done === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Records that a schedule fires no more and says so once; the caller saves. */
+  private end(name: string, state: ScheduleState, ended: ScheduleEnd): void {
+    state.ended = ended;
+    this.deps.logger.info("schedule ended", { skill: name, reason: ended.reason, job: ended.job });
+    this.deps.events?.emit("schedule.ended", { skill: name, reason: ended.reason, job: ended.job ?? null });
   }
 
   private save(): void {
@@ -311,9 +381,7 @@ export class Scheduler {
     const skill = requireScheduled(this.deps.registry, name);
     const state = stateFor(this.states, name);
     const was = state.paused;
-    delete state.paused;
-    // The slots that passed while paused are gone: the schedule picks up at its next slot.
-    if (was) state.last_slot = now.toISOString();
+    applyResume(skill, state, now);
     this.save();
     this.deps.logger.info("schedule resumed", { skill: name, by: options.by, was_paused: Boolean(was) });
     return scheduleStatus(skill, state, now) as ScheduleStatus;
@@ -334,7 +402,7 @@ export class Scheduler {
         // A schedule seen for the first time waits for its next slot; catch-up only covers gaps after that.
         state.last_slot = now.toISOString();
         dirty = true;
-        const nextDue = nextRun(schedule.spec, now, schedule.timezone)?.toISOString() ?? null;
+        const nextDue = nextSlot(schedule, now)?.toISOString() ?? null;
         this.deps.logger.info("schedule registered", { skill: skill.name, cron: schedule.cron, timezone: schedule.timezone, next_due: nextDue });
         this.deps.events?.emit("schedule.registered", { skill: skill.name, cron: schedule.cron, timezone: schedule.timezone, next_due: nextDue });
         continue;
@@ -354,7 +422,7 @@ export class Scheduler {
         this.deps.logger.info("schedule pause ended", { skill: skill.name, until });
         continue;
       }
-      const due = dueSlots(schedule, lastSlot, now); // newest first
+      let due = dueSlots(schedule, lastSlot, now); // newest first
       if (!due.length) continue;
       dirty = true;
       if (state.paused) {
@@ -363,11 +431,24 @@ export class Scheduler {
         state.last_slot = (due[0] as Date).toISOString();
         continue;
       }
+      // A slot from before the end still fires late (the machine slept through it); one after it never does.
+      const past = activeEnd(schedule, state, now);
+      const open = past && past.reason !== "until" ? [] : due.filter((slot) => !isPastUntil(slot, schedule.until, schedule.timezone));
+      if (!open.length) {
+        if (!state.ended || state.ended.reason !== past?.reason) this.end(skill.name, state, past ?? { at: now.toISOString(), reason: "until" });
+        state.last_slot = (due[0] as Date).toISOString();
+        continue;
+      }
+      // The limit that ended it was raised or removed: it runs again, from the slots due now.
+      if (state.ended && state.ended.reason !== past?.reason) delete state.ended;
+      const remaining = schedule.max_runs === undefined ? Infinity : schedule.max_runs - (state.runs ?? 0);
+      due = open;
       const latest = due[0] as Date;
       let toFire: Date[];
       if (schedule.catch_up === "all") toFire = due.slice(0, CATCH_UP_MAX_SLOTS).reverse();
       else if (schedule.catch_up === "none") toFire = now.getTime() - latest.getTime() <= CATCH_UP_GRACE_MS ? [latest] : [];
       else toFire = [latest];
+      if (toFire.length > remaining) toFire = toFire.slice(0, remaining);
       const skipped: TickResult["skipped"] = [];
       for (const slot of due) {
         if (toFire.includes(slot)) continue;
@@ -383,7 +464,10 @@ export class Scheduler {
         for (const slot of toFire) {
           const caughtUp = slot.getTime() !== latest.getTime() || now.getTime() - slot.getTime() > CATCH_UP_GRACE_MS;
           const outcome = this.fire(skill, schedule, state, slot, now, caughtUp);
-          if (outcome.job) result.fired.push(outcome.job);
+          if (outcome.job) {
+            result.fired.push(outcome.job);
+            if (schedule.max_runs !== undefined) state.runs = (state.runs ?? 0) + 1;
+          }
           else skipped.push({ skill: skill.name, slot: slot.toISOString(), reason: outcome.reason });
         }
       }
@@ -391,6 +475,7 @@ export class Scheduler {
       result.skipped.push(...skipped);
       for (const entry of skipped) this.deps.events?.emit("schedule.skipped", entry);
       state.last_slot = latest.toISOString();
+      if (schedule.max_runs !== undefined && (state.runs ?? 0) >= schedule.max_runs) this.end(skill.name, state, { at: now.toISOString(), reason: "max_runs" });
     }
     if (dirty) this.save();
     return result;

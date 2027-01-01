@@ -6,7 +6,7 @@ import { parseFrontmatter } from "./frontmatter.js";
 import { AccountRefSchema, TaskNameSchema, ClaudePermissionModeSchema, CodexSandboxSchema, CommandSpecSchema, RunnerNameSchema, type RunnerName } from "./config.js";
 import { FallbackSchema, RetrySchema } from "./runners/failure.js";
 import { defaultSecretEnvFor, isSkillhookCredential } from "./env.js";
-import { isValidTimeZone, parseCron, type CronSpec } from "./schedule.js";
+import { isValidTimeZone, parseCron, parseUntilValue, type CronSpec } from "./schedule.js";
 import { errorMessage, isDirectory, isValidSkillName } from "./util.js";
 
 // ---------------------------------------------------------------------------
@@ -99,6 +99,12 @@ export const ScheduleObjectSchema = z
     overlap: z.enum(["skip", "queue"]).optional(),
     /** Static object merged into the payload of every scheduled run (under the `scheduled_for` and `schedule` fields skillhook adds). */
     payload: z.record(z.string(), z.unknown()).optional(),
+    /** The last day (`2027-01-15`, the whole day in `timezone`) or instant (`2027-01-15T17:00:00Z`) a slot may fire; later ones never do. */
+    until: z.string().min(1).optional(),
+    /** How many times the schedule fires before it ends. Runs started by hand or by a webhook do not count. */
+    max_runs: z.number().int().min(1).max(1_000_000).optional(),
+    /** Let a scheduled run end the schedule by reporting `schedule_done: true` with its outcome. Without it that report changes nothing, so no run can switch off a monitor. */
+    stop_when_done: z.boolean().optional(),
   })
   .strict();
 /** A cron expression (read in UTC), a full object, or `false` to cancel a schedule a hook would inherit from its SKILL.md. */
@@ -342,6 +348,10 @@ export interface NormalizedSchedule {
   catch_up: "latest" | "all" | "none";
   overlap: "skip" | "queue";
   payload?: Record<string, unknown>;
+  /** A date (its whole day in `timezone`) or an ISO instant; see `isPastUntil`. */
+  until?: string;
+  max_runs?: number;
+  stop_when_done: boolean;
   spec: CronSpec;
 }
 
@@ -357,7 +367,19 @@ export function normalizeSchedule(skillName: string, schedule: ScheduleConfig | 
   }
   const timezone = object.timezone ?? "UTC";
   if (!isValidTimeZone(timezone)) throw new SkillError(`Skill "${skillName}": unknown time zone "${timezone}" in schedule (use an IANA name such as Europe/Berlin)`, dir);
-  return { cron: spec.text, timezone, catch_up: object.catch_up ?? "latest", overlap: object.overlap ?? "skip", payload: object.payload, spec };
+  const until = object.until === undefined ? undefined : parseUntilValue(object.until);
+  if (object.until !== undefined && until === undefined) throw new SkillError(`Skill "${skillName}": schedule.until "${object.until}" is neither a date (2027-01-15) nor an instant with an offset (2027-01-15T17:00:00Z)`, dir);
+  return {
+    cron: spec.text,
+    timezone,
+    catch_up: object.catch_up ?? "latest",
+    overlap: object.overlap ?? "skip",
+    payload: object.payload,
+    ...(until !== undefined ? { until } : {}),
+    ...(object.max_runs !== undefined ? { max_runs: object.max_runs } : {}),
+    stop_when_done: object.stop_when_done ?? false,
+    spec,
+  };
 }
 
 /** The `schedule` and `webhook` fields of a `Skill`, validated together: a hook that is neither reachable nor scheduled can never run. */

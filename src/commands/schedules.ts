@@ -1,7 +1,7 @@
 import { adminRequest, findRunningServer } from "../client.js";
 import { createOps, publicJob, runSkillLocally, triggerViaServer } from "../ops.js";
-import { nextRuns } from "../schedule.js";
-import { buildSchedulePayload, listSchedules, ScheduleControlError, setPauseOffline, type ScheduleStatus } from "../scheduler.js";
+import { isPastUntil, nextRuns } from "../schedule.js";
+import { buildSchedulePayload, listSchedules, ScheduleControlError, setPauseOffline, type ScheduleStatus, type EndReason } from "../scheduler.js";
 import { CommandError, num, relativeTime, str, table, UsageError, type Ctx } from "./shared.js";
 
 export const SCHEDULES_USAGE = `Usage:
@@ -44,6 +44,8 @@ async function schedules(ctx: Ctx): Promise<{ schedules: ScheduleStatus[]; via: 
   return { schedules: listSchedules({ registry: ctx.registry(), jobsDir: ctx.store().jobsDir }), via: "local", serverRunning: Boolean(running) };
 }
 
+const ENDED: Record<EndReason, string> = { done: "done", max_runs: "ended: max_runs", until: "ended: until" };
+
 async function listCommand(ctx: Ctx): Promise<number> {
   const { schedules: rows, via, serverRunning } = await schedules(ctx);
   const now = Date.now();
@@ -51,13 +53,13 @@ async function listCommand(ctx: Ctx): Promise<number> {
   if (rows.length) {
     lines.push(
       table(
-        rows.map((s) => [s.skill, !s.enabled ? `(disabled) ${s.cron}` : s.paused ? `(paused${s.paused.until ? ` until ${s.paused.until.slice(0, 16).replaceAll("T", " ")}Z` : ""}) ${s.cron}` : s.cron, s.timezone, s.next_due ? `${s.next_due.slice(0, 16).replaceAll("T", " ")}Z` : "never", s.last_fired_at ? relativeTime(s.last_fired_at, now) : "never", s.last_status ?? "", s.catch_up + (s.skipped ? ` (${s.skipped} skipped)` : ""), s.webhook ? "yes" : "no"]),
+        rows.map((s) => [s.skill, !s.enabled ? `(disabled) ${s.cron}` : s.ended ? `(${ENDED[s.ended.reason]}) ${s.cron}` : s.paused ? `(paused${s.paused.until ? ` until ${s.paused.until.slice(0, 16).replaceAll("T", " ")}Z` : ""}) ${s.cron}` : s.cron, s.timezone, s.next_due ? `${s.next_due.slice(0, 16).replaceAll("T", " ")}Z` : "never", s.last_fired_at ? relativeTime(s.last_fired_at, now) : "never", s.last_status ?? "", s.catch_up + (s.skipped ? ` (${s.skipped} skipped)` : ""), s.webhook ? "yes" : "no"]),
         ["skill", "cron", "timezone", "next (UTC)", "last run", "status", "catch_up", "webhook"],
       ),
     );
     if (!serverRunning) lines.push("", "No server is running: nothing fires until `skillhook serve` (or `skillhook service install`).");
     else if (via === "local") lines.push("", "The running server predates the scheduler; restart it (`skillhook service restart`) so these fire.");
-  } else lines.push("No schedules. Add `schedule: \"*/30 * * * *\"` (or an object with cron, timezone, catch_up, overlap) to a skill's skillhook: block or a hook in skillhook.yaml.");
+  } else lines.push("No schedules. Add `schedule: \"*/30 * * * *\"` (or an object with cron, timezone, catch_up, overlap, until, max_runs, stop_when_done) to a skill's skillhook: block or a hook in skillhook.yaml.");
   ctx.print(lines.join("\n"), { schedules: rows, via, server_running: serverRunning });
   return 0;
 }
@@ -67,7 +69,8 @@ function nextCommand(ctx: Ctx, name: string): number {
   if (!skill) throw new CommandError(`No skill named "${name}"`);
   if (!skill.schedule) throw new CommandError(`Skill "${name}" has no schedule`);
   const count = num(ctx.flags, "count", "n") ?? 5;
-  const runs = nextRuns(skill.schedule.spec, new Date(), skill.schedule.timezone, count);
+  const { timezone, until } = skill.schedule;
+  const runs = nextRuns(skill.schedule.spec, new Date(), timezone, count).filter((slot) => !isPastUntil(slot, until, timezone));
   ctx.print([`${name}: ${skill.schedule.cron} (${skill.schedule.timezone})`, ...runs.map((d) => `  ${d.toISOString()}`)].join("\n"), { skill: name, cron: skill.schedule.cron, timezone: skill.schedule.timezone, next: runs.map((d) => d.toISOString()) });
   return 0;
 }

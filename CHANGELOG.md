@@ -4,6 +4,9 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- A schedule can end. Set `until` (a last day or instant), `max_runs`, or `stop_when_done: true`, which lets a scheduled run end it by reporting `schedule_done: true` with its final result. A schedule without `stop_when_done` ignores that report, so a run cannot switch off a monitor. `skillhook schedules list`, `GET /health` and the cloud snapshot show why it ended, and `schedules resume` starts it again.
+- `skillhook projects check` warns about a scheduled pilot, trial or campaign that never ends.
+
 ## 0.33.0 (2027-01-01)
 
 - `skillhook service install` works on Windows. The server runs without a window, so closing the terminal no longer stops it. It starts when you sign in and again when it exits. It needs no administrator rights and stops when you sign out. `status`, `restart`, `logs` and `uninstall` work as on macOS and Linux. It replaces the `skillhook` sign-in command you may have added by hand.

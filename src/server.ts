@@ -34,7 +34,7 @@ import { webhookPolicy } from "./project-refresh.js";
 import { resolveRunSettings } from "./run.js";
 import { RunnerNameSchema } from "./config.js";
 import type { SkillRegistry } from "./registry.js";
-import { nextRun } from "./schedule.js";
+import { nextSlot } from "./schedule.js";
 import { ScheduleControlError, type Scheduler, type ScheduleStatus } from "./scheduler.js";
 import { describeAuth, SkillError, type Skill } from "./skills.js";
 import { errorMessage, isPlainObject, isValidSkillName, nowIso, writeJsonFile } from "./util.js";
@@ -341,7 +341,7 @@ export function skillSummary(skill: Skill, config: Config, secrets: Secrets): Re
     env: skillEnvStatus(skill, secrets),
     when: skill.config.when?.map(describeCondition) ?? [],
     webhook: skill.webhook,
-    schedule: skill.schedule ? { cron: skill.schedule.cron, timezone: skill.schedule.timezone, catch_up: skill.schedule.catch_up, overlap: skill.schedule.overlap, next_run_at: skill.enabled ? (nextRun(skill.schedule.spec, new Date(), skill.schedule.timezone)?.toISOString() ?? null) : null } : null,
+    schedule: skill.schedule ? { cron: skill.schedule.cron, timezone: skill.schedule.timezone, catch_up: skill.schedule.catch_up, overlap: skill.schedule.overlap, next_run_at: skill.enabled ? (nextSlot(skill.schedule, new Date())?.toISOString() ?? null) : null } : null,
     dir: skill.dir,
     file: skill.file,
     source: skill.source,

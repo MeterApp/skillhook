@@ -78,6 +78,8 @@ export const CLOUD_EVENT_TYPES = [
   "schedule.registered",
   "schedule.fired",
   "schedule.skipped",
+  // Known to the cloud, not sent yet: a cloud from before it refuses the type. The machine sends a snapshot instead.
+  "schedule.ended",
   "skill.changed",
   "skills.synced",
   "config.changed",

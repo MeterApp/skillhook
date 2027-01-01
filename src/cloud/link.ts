@@ -274,6 +274,11 @@ export class CloudLink {
         this.retryAt = 0;
         this.wake();
       }
+      if (event.type === "schedule.ended") {
+        // The snapshot's `schedules` say why it stopped; no need to wait for the next interval.
+        this.lastSnapshotAt = 0;
+        this.wake();
+      }
       if (loginNews(event)) {
         this.healthDue = true;
         this.wake();

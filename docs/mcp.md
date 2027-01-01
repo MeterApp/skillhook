@@ -187,7 +187,7 @@ A second, much smaller MCP server exists for the agent *inside* a run. The Claud
 |---|---|---|
 | `job_progress` | `message`; optional `title`, `state` (`working`, `blocked`), `percent`, `step` | Records what the agent is doing (`job.progress`, `skillhook jobs show`); `title` names the job (`job.title`) until a later report changes it. |
 | `job_ask_human` | `question`; optional `options`, `recommended`, `multiple`, `context`, `wait_seconds` | Asks a person and waits for the answer (`human_wait_seconds`); returns `{answered, answer, option, options?, by}` (`options`: the picks of a multiple-choice question). The job's timeout is paused meanwhile. |
-| `job_set_outcome` | `outcome`, `summary`; optional `headline`, `title`, `links` (URLs or `{url, title, kind}`), `options`, `recommended`, `multiple`, `data` | Writes `response.json` (the task outcome; [skills.md](skills.md#reporting-the-outcome) has every field). |
+| `job_set_outcome` | `outcome`, `summary`; optional `headline`, `title`, `links` (URLs or `{url, title, kind}`), `options`, `recommended`, `multiple`, `schedule_done`, `data` | Writes `response.json` (the task outcome; [skills.md](skills.md#reporting-the-outcome) has every field). |
 | `job_note` | `text` | A timeline entry. |
 | `job_context` | — | The job, its files, what was reported so far, earlier questions and answers. |
 

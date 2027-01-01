@@ -192,7 +192,7 @@ The Sentry verification route (`POST /diagnostics/sentry`) additionally requires
 Public: `{"ok": true, "version": "0.1.0"}`. Admin or direct local: adds `"cloud"` (the Skillhook Cloud link: `{state, reason?, mode, enabled, url, machine_id, last_sync_at, last_error, connected_since, syncs, outbox_depth, dropped_total, ingress_urls, …}`, or `null` for a server without one), `"uptime_seconds"`, `"queue": {"running": 0, "queued": 0, "running_ids": []}`, `"deliveries": {"total": 412, "last_received_at": "2026-09-28T10:00:02.000Z"}` (the delivery log) and `"schedules"`, one entry per skill or hook with a `schedule:`:
 
 ```json
-{ "skill": "weekly-review", "cron": "0 16 * * 5", "timezone": "America/New_York", "catch_up": "latest", "overlap": "skip", "enabled": true, "webhook": false, "next_due": "2026-09-25T20:00:00.000Z", "last_slot": "2026-09-18T20:00:00.000Z", "last_fired_at": "2026-09-18T20:00:09.120Z", "last_job": "20260918T200009Z-k3x9q2", "last_status": "succeeded", "skipped": 0 }
+{ "skill": "weekly-review", "cron": "0 16 * * 5", "timezone": "America/New_York", "catch_up": "latest", "overlap": "skip", "enabled": true, "webhook": false, "next_due": "2026-09-25T20:00:00.000Z", "last_slot": "2026-09-18T20:00:00.000Z", "last_fired_at": "2026-09-18T20:00:09.120Z", "last_job": "20260918T200009Z-k3x9q2", "last_status": "succeeded", "skipped": 0, "paused": null, "until": null, "max_runs": null, "runs": 0, "stop_when_done": false, "ended": null }
 ```
 
 When serving, the admin queue also includes `capacity` with `mode`, configured `ceiling`, effective
@@ -477,6 +477,7 @@ A `text/event-stream` of the server's event bus. Each message carries `id` (the 
 | `schedule.registered` | `{skill, cron, timezone, next_due}` |
 | `schedule.fired` | `{skill, slot, job, caught_up}` |
 | `schedule.skipped` | `{skill, slot, reason}`: `in_flight`, `caught_up`, `too_old` or `duplicate` |
+| `schedule.ended` | `{skill, reason, job}`: the schedule fires no more; `reason` `until`, `max_runs` or `done` (`job` is the run that reported it) |
 | `skill.changed` | `{name, action, source, definition_sha256}` with `action` `added`, `changed` or `removed`, noticed when a lookup or listing reads the changed file; `definition_sha256` is the content hash of the skill as it now is (`null` when removed) |
 | `skills.synced` | `{at, reason, installed, updated, removed, unchanged, errors}`: the cloud-managed skills were reconciled with what Skillhook Cloud assigns to this machine (`reason` `connect`, `interval`, `command` or `cli`; [cloud.md](cloud.md#cloud-managed-skills)) |
 | `health.changed` | `{report, changed}`: a fresh health report whose checks differ from the previous one of the same flavour (`changed` lists `{name, from, to}`; the first report of a flavour has `from: null`) |
@@ -614,7 +615,7 @@ Query: `since=<24h|7d|2w|ISO-8601>` (default: everything on disk, newest 5000 jo
 | `result` | string, optional | Final agent message, truncated to 20 000 characters here; complete in `result.md`. |
 | `error` | string, optional | Failure reason. |
 | `outcome` | string, optional | Whether the task was done, set when the job ends: `completed`, `partial`, `needs_human`, `nothing_to_do`, `failed` (also every status other than `succeeded`) or `unknown` (the agent reported nothing). See [skills.md](skills.md#reporting-the-outcome). |
-| `response` | object, optional | What the agent reported: `{"outcome", "title"?, "headline"?, "summary", "links"?, "options"?, "recommended"?, "multiple"?, "data"?}`. A link is a URL or `{"url", "title"?, "kind"?}`; `options` are the choices a `needs_human` outcome offers a person ([skills.md](skills.md#reporting-the-outcome)). `data` is capped at 64 KiB here; complete in `response.json`. |
+| `response` | object, optional | What the agent reported: `{"outcome", "title"?, "headline"?, "summary", "links"?, "options"?, "recommended"?, "multiple"?, "schedule_done"?, "data"?}`. A link is a URL or `{"url", "title"?, "kind"?}`; `options` are the choices a `needs_human` outcome offers a person ([skills.md](skills.md#reporting-the-outcome)). `data` is capped at 64 KiB here; complete in `response.json`. |
 | `replay_of` | object, optional | For `trigger: replay`: `{"delivery"?: "<delivery-log id>", "job"?: "<original job id>"}`. |
 | `progress` | object, optional | What the agent last reported: `{"state": "working"\|"blocked"\|"waiting_human"\|"done", "message", "percent"?, "step"?, "updated_at"}`. |
 | `question` | object, optional | The question the agent asked a person: `{"id", "text", "options"?, "recommended"?, "multiple"?, "context"?, "asked_at", "wait_until"?, "answered_at"?}`; pending until `answered_at` is set. |
