@@ -284,6 +284,13 @@ describe("accounts: session affinity", () => {
     expect(done).toMatchObject({ status: "failed", runner: "claude", failure: { kind: state === "billing" ? "billing" : state === "expired" ? "auth" : "usage_limit" } });
     expect(done?.attempts).toBeUndefined();
     expect(done?.account === undefined || done.account === "b").toBe(true);
+    // The unused answer waits for a person, and answering again stays with the session and its profile.
+    expect(done).toMatchObject({ unused_answer: { text: "Proceed" } });
+    expect(done?.answer).toBeUndefined();
+    const again = createResumeJob({ config, store }, { original: done!, skill, answer: { text: "Proceed", at: new Date().toISOString() } });
+    // Refused before the start: the session it was to continue. Refused by the CLI: the session id that CLI reported (the fake makes a new one).
+    expect(done?.session_id === undefined).toBe(state === "expired");
+    expect(again).toMatchObject({ account_requested: "b", resume: { session_id: done?.session_id ?? "old-session", runner: "claude" } });
     await queue.shutdown();
   });
 
@@ -295,7 +302,7 @@ describe("accounts: session affinity", () => {
     const original = store.update(first.id, { status: "succeeded", cwd: skill.dir, session_id: "old-session", ...(state === "removed" ? { account: "removed" } : { resume_command: "unrecognized shell text; never execute" }) });
     const resumed = createResumeJob({ config, store }, { original, skill, answer: { text: "Proceed", at: new Date().toISOString() } });
     queue.enqueue(resumed);
-    expect(await queue.waitFor(resumed.id, 20_000)).toMatchObject({ status: "failed", error: expect.stringContaining("Cannot safely resume"), answer: { text: "Proceed" } });
+    expect(await queue.waitFor(resumed.id, 20_000)).toMatchObject({ status: "failed", error: expect.stringContaining("Cannot safely resume"), unused_answer: { text: "Proceed" } });
     expect(store.require(first.id)).toEqual(original);
     await queue.shutdown();
   });

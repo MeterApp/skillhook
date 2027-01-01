@@ -64,7 +64,9 @@ export function createResumeJob(ops: { config: Config; store: JobStore }, input:
   // What the person answered: the question the agent asked, or what it said it needed (and offered) when it finished with needs_human.
   const response = original.response;
   const question: JobQuestion | undefined = original.question ?? (response?.outcome === "needs_human" ? { id: "outcome", text: response.summary, ...(response.options ? { options: response.options } : {}), ...(response.recommended ? { recommended: response.recommended } : {}), ...(response.multiple ? { multiple: true } : {}), asked_at: original.finished_at ?? original.created_at } : undefined);
-  const session = original.session_id && original.runner !== "shell" ? { session_id: original.session_id, runner: original.runner } : undefined;
+  // A resume that failed before its runner started has no session id of its own: it still belongs to the session it was to continue.
+  const sessionId = original.session_id ?? (original.resume?.runner === original.runner ? original.resume.session_id : undefined);
+  const session = sessionId && original.runner !== "shell" ? { session_id: sessionId, runner: original.runner } : undefined;
   const runnerReason = session ? undefined : original.runner === "shell" ? "a shell run has no session to resume: the command runs again with the answer" : `job ${original.id} has no session id to resume: the skill runs again with the answer`;
   const id = newJobId();
   const job = createManualJob(ops, {
@@ -90,7 +92,8 @@ export function createResumeJob(ops: { config: Config; store: JobStore }, input:
     copyFileSync(skill.file, path.join(dir, "SKILL.md"));
   }
   // A session belongs to the account that created it, even after the skill pool changes.
-  return session && original.account ? ops.store.update(job.id, { account_requested: original.account }) : job;
+  const account = original.account ?? (original.resume ? original.account_requested : undefined);
+  return session && account ? ops.store.update(job.id, { account_requested: account }) : job;
 }
 
 export function skillFor(ops: AnswerOps, job: JobRecord): Skill {
@@ -135,8 +138,8 @@ export function answerJob(ops: AnswerOps, input: AnswerJobInput, options: { queu
     return { job: ops.store.update(job.id, { answer, question: { ...job.question, answered_at: answer.at } }), answer, delivered: "live" };
   }
   if (!isTerminal(job.status) || !isWaitingForHuman(job)) throw notWaiting(job);
-  // Without a question, the choices are the ones the needs_human outcome offered.
-  const answer = answerQuestion(dir, { ...details, questionId: job.question?.id, choices: job.question ? undefined : job.response });
+  // The choices are the question's, or without one the ones the needs_human outcome offered.
+  const answer = answerQuestion(dir, { ...details, questionId: job.question?.id, choices: job.question ?? job.response });
   let updated = ops.store.update(job.id, { answer, question: job.question ? { ...job.question, answered_at: answer.at } : undefined });
   if (input.resume === "never") {
     options.events?.emit("job.answered", { job: updated, answer, delivered: "recorded" });

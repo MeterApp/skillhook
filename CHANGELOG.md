@@ -8,6 +8,7 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 - High host load alone now leaves half the job slots open instead of cutting to a quarter or to one. Builds and CI raise the load average while agents mostly wait on the network. Server stalls and low memory still cut to one slot.
 - The `server was blocked` log line has `during`: up to three things the server was doing in that time (`job list`, `cloud event`, `schedules`, …) with the milliseconds each took. Work without a name is not counted.
 - A run that something other than skillhook killed now fails with `claude was stopped by SIGTERM from outside skillhook`. Before, the error was the last piece of output. Every run is also told to stop only processes it started: on macOS, `pkill` with options after the pattern can kill other agents' jobs.
+- An answer is no longer lost when the run that carries it fails, times out or is interrupted (a usage limit, for example). That run waits for a person again with the same question, and `unused_answer` keeps the earlier answer. Nothing runs again by itself, and a new answer continues the same session on the same account.
 
 ## 0.32.1 (2026-12-29)
 
