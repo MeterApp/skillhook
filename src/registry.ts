@@ -6,6 +6,7 @@ import type { Paths } from "./paths.js";
 import { loadProject, projectIsFresh, type LoadedProject } from "./projects.js";
 import { loadSkill, loadSkills, SkillError, skillFile, type Skill, type SkillLoadResult, type SkillSource } from "./skills.js";
 import { fileStamp, isValidSkillName, readJsonFileOr } from "./util.js";
+import { syncWork } from "./sync-work.js";
 
 /** A skill or hook that appeared, changed (another file or mtime) or disappeared since the registry last saw it. */
 export interface SkillChange {
@@ -193,6 +194,7 @@ export class SkillRegistry {
   }
 
   list(): RegistryListResult {
+    using _work = syncWork("skill list");
     const loaded = loadSkills(this.skillsDir);
     for (const skill of loaded.skills) this.decorate(skill);
     this.cache = new Map(loaded.skills.map((s) => [s.name, s]));
@@ -237,6 +239,7 @@ export class SkillRegistry {
 
   /** The skill or hook named `name`, or undefined. Throws `SkillError` when its definition exists but is invalid. */
   get(name: string, options: { reloadProject?: string } = {}): Skill | undefined {
+    using _work = syncWork("skill load");
     if (!isValidSkillName(name)) return undefined;
     const dir = path.join(this.skillsDir, name);
     const file = skillFile(dir);

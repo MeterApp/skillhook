@@ -403,7 +403,7 @@ Agents reading this repository should start with [`AGENTS.md`](AGENTS.md) (layou
 | `skillhook clis [list\|install\|update\|login\|logout <cli>]` | The CLIs of the systems your agents use (GitHub, Vercel, Supabase, Stripe, Sentry, Google Cloud, …): installed, version and newer release, signed in as whom; install, update, sign in with the browser or a token, sign out. Skillhook Cloud does the same from a machine's CLIs tab. See [docs/clis.md](docs/clis.md). |
 | `skillhook health [--quick] [--refresh] [--no-network] [--local]` | The doctor plus every MCP server Claude Code and Codex know, plugins, `codex doctor` and each skill's last run, grouped; via the running server's cached report when there is one. |
 | `skillhook serve [--port N] [--host H] [--pretty] [--log-level L]` | Run the webhook server in the foreground. |
-| `skillhook service install\|uninstall\|status\|restart\|logs [--lines N] [-f]` | Run the server at login (launchd on macOS, systemd `--user` on Linux). |
+| `skillhook service install\|uninstall\|status\|restart\|logs [--lines N] [-f]` | Run the server at login (launchd on macOS, systemd `--user` on Linux, a hidden background process on Windows). |
 | `skillhook expose tailscale [--serve] [--port N]` · `expose status` · `expose off` · `expose cloudflare\|ngrok` | Get a permanent HTTPS URL via Tailscale Funnel or Serve; print recipes for other tunnels. |
 | `skillhook url [skill] [--public\|--local]` | Print webhook URLs. |
 | `skillhook skills list\|show <name>\|new <name>\|validate [name]\|examples\|add <example> [--as NAME]\|path <name>` | Manage `SKILL.md` files (`new` takes `--description`, `--runner`, `--model`, `--effort`, `--auth`, `--secret-env`, `--cwd`, `--timeout`, `--env`, `--no-secret`, `--force`). |

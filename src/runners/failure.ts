@@ -75,6 +75,20 @@ export interface ClassifyInput {
   reported?: boolean;
 }
 
+const STOP_SIGNALS: Record<string, number> = { SIGHUP: 1, SIGINT: 2, SIGKILL: 9, SIGTERM: 15 };
+
+/**
+ * The signal that stopped a run skillhook did not stop itself (another process's `pkill`, a person, the kernel out of
+ * memory). Claude and Codex catch a signal and exit with 128 + its number; a shell command may pass on such a code from
+ * a program it ran, so there only the process's own signal counts. The caller rules out timeouts and cancellations.
+ */
+export function outsideStopSignal(input: { runner: string; exitCode: number | null; signal: string | null; reported?: boolean }): string | undefined {
+  if (input.reported) return undefined;
+  if (input.signal) return input.signal in STOP_SIGNALS ? input.signal : undefined;
+  if (input.runner === "shell" || input.exitCode === null) return undefined;
+  return Object.keys(STOP_SIGNALS).find((name) => STOP_SIGNALS[name] === input.exitCode! - 128);
+}
+
 export function claudeBillingRefusal(message: unknown): boolean {
   return typeof message === "string" && /^(?:api error: )?claude code (?:can['’]t|cannot) use your claude subscription\b/i.test(message.trimStart());
 }

@@ -34,9 +34,9 @@ describe("capacity-aware dispatch", () => {
       queue.updateCapacity(capacityTarget(config, { load_per_cpu: 2 }));
       for (const job of jobs) queue.enqueue(job);
       await vi.waitFor(() => expect(release).toHaveLength(2));
-      queue.updateCapacity(capacityTarget(config, { load_per_cpu: 10 }));
-      queue.updateCapacity(capacityTarget(config, { load_per_cpu: 11 }));
-      expect(queue.stats()).toMatchObject({ running: 2, queued: 2, capacity: { limit: 1, ceiling: 4, reason: "load" } });
+      queue.updateCapacity(capacityTarget(config, { recent_stall_ms: 10_000 }));
+      queue.updateCapacity(capacityTarget(config, { recent_stall_ms: 11_000 }));
+      expect(queue.stats()).toMatchObject({ running: 2, queued: 2, capacity: { limit: 1, ceiling: 4, reason: "stall" } });
       release[0]!();
       expect((await queue.waitFor(jobs[0]!.id, 5000))?.status).toBe("succeeded");
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -78,7 +78,7 @@ describe("capacity-aware dispatch", () => {
       return job;
     };
     try {
-      queue.updateCapacity(capacityTarget(config, { load_per_cpu: 10 }));
+      queue.updateCapacity(capacityTarget(config, { recent_stall_ms: 10_000 }));
       add("agent-one", "claude");
       await vi.waitFor(() => expect(started).toEqual(["claude-0"]));
       add("agent-two", "claude");
@@ -218,7 +218,7 @@ describe("capacity-aware dispatch", () => {
     };
     const failing = (name: string) => `---\nname: ${name}\ndescription: Relay.\nskillhook:\n  runner: shell\n  shell:\n    command: ["sh", "-c", "exit 1"]\n  fallback:\n    runners: [claude]\n    on: [crash]\n---\nBody\n`;
     try {
-      queue.updateCapacity(capacityTarget(config, { load_per_cpu: 10 }));
+      queue.updateCapacity(capacityTarget(config, { recent_stall_ms: 10_000 }));
       add("---\nname: agent-one\ndescription: Agent.\nskillhook:\n  runner: claude\n---\nBody\n");
       await vi.waitFor(() => expect(started).toEqual(["claude"]));
       const relay = add(failing("relay-one"));
@@ -417,6 +417,27 @@ describe("JobQueue when the readiness probe hangs", () => {
     expect(done?.runner_requested).toBeUndefined();
     expect(done?.status).not.toBe("queued");
     await queue.shutdown();
+  });
+});
+
+describe("JobQueue when something else kills a run", () => {
+  it.each([
+    ["claude", [process.execPath, "-e", "console.log('not logged in, half a line of out'); process.exit(143)", "--"], CLAUDE_SKILL],
+    ["shell", undefined, SHELL_SKILL.replace("echo adhoc-ran; cat", () => "echo half >&2; kill -TERM $$")],
+  ] as const)("says a %s run was stopped from outside instead of quoting its last output", async (runner, command, skillMd) => {
+    const paths = tempHome("skillhook-queue-outside-");
+    writeConfigFile(paths, { concurrency: 1, ...(command ? { runners: { claude: { command } } } : {}) });
+    const config = loadConfig(paths);
+    const store = new JobStore(paths.jobsDir, { maxJobs: 100, dedupeWindowSeconds: 60 });
+    const queue = new JobQueue({ store, config, registry: new SkillRegistry(paths.skillsDir), secrets: () => ({}), logger: silentLogger, diskRoom: () => true, diskCheck: async () => {} });
+    try {
+      const { job } = createAdhocJob({ config, store }, { skillMd, payload: {} });
+      queue.enqueue(job);
+      const message = `${runner} was stopped by SIGTERM from outside skillhook`;
+      expect(await queue.waitFor(job.id, 10_000)).toMatchObject({ status: "failed", error: message, failure: { kind: "crash", retryable: true, message } });
+    } finally {
+      await queue.shutdown();
+    }
   });
 });
 

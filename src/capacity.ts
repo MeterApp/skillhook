@@ -27,7 +27,12 @@ const MEMORY_MS = 15_000;
 const STALL_HOLD_MS = 30_000;
 const RECOVERY_MS = 15_000;
 
-/** The strongest signal wins. One slot remains so a long busy period never stops all work. */
+/**
+ * The strongest signal wins. One slot remains so a long busy period never stops all work.
+ * Load alone stops at half the ceiling: it counts every runnable process on the host, so builds and CI
+ * raise it while agents mostly wait on the network, and holding agents back does not lower it. A host
+ * that is really in trouble shows it as event-loop stalls or low memory, which still cut to one slot.
+ */
 export function capacityTarget(policy: Policy, signals: CapacitySignals): CapacitySnapshot {
   const ceiling = policy.concurrency;
   const target: CapacitySnapshot = { mode: policy.concurrency_mode, ceiling, limit: ceiling, reason: "configured" };
@@ -43,7 +48,7 @@ export function capacityTarget(policy: Policy, signals: CapacitySignals): Capaci
   const { load_per_cpu: load, cpu_busy_percent: cpu, memory_available_percent: free, recent_stall_ms: stall } = signals;
   if (stall !== undefined && stall >= STALL_THRESHOLD_MS) cap(stall >= STALL_FAIL_MS ? 1 : quarter, "stall");
   if (free !== undefined && Number.isFinite(free) && free >= 0 && free < 15) cap(free < 5 ? 1 : free < 10 ? quarter : half, "memory");
-  if (load !== undefined && Number.isFinite(load) && load >= 1.5) cap(load >= 4 ? 1 : load >= 2.5 ? quarter : half, "load");
+  if (load !== undefined && Number.isFinite(load) && load >= 1.5) cap(half, "load");
   if (cpu !== undefined && cpu >= 95 && cpu <= 100) cap(half, "cpu");
   return { ...signals, ...target };
 }

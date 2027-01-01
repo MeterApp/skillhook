@@ -535,7 +535,7 @@ export function buildMcpServer(paths: Paths, env: NodeJS.ProcessEnv = process.en
 
   server.registerTool(
     "service",
-    { title: "Background service", description: "install: run the server at login (launchd/systemd) and keep it alive. status/restart/uninstall/logs. One service per user: when it serves another home, install, restart and uninstall refuse and name that home.", inputSchema: z.object({ action: z.enum(["install", "uninstall", "status", "restart", "logs"]), lines: z.number().int().optional() }) },
+    { title: "Background service", description: "install: run the server at login (launchd, systemd or Windows sign-in) and keep it alive. status/restart/uninstall/logs. One service per user: when it serves another home, install, restart and uninstall refuse and name that home.", inputSchema: z.object({ action: z.enum(["install", "uninstall", "status", "restart", "logs"]), lines: z.number().int().optional() }) },
     wrap(async ({ action, lines }) => {
       switch (action) {
         case "install":

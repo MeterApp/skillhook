@@ -91,6 +91,14 @@ Linux, a systemd user unit:
 - `ExecStart=<node> <install>/dist/cli.js serve --dir <home>`, `Restart=always`, `RestartSec=5`, the same environment, output appended to `service.log`.
 - Install runs `systemctl --user daemon-reload` and `systemctl --user enable --now co.meterapp.skillhook`. Run `loginctl enable-linger $USER` once so the unit starts at boot without an interactive login.
 
+Windows, a background process of your user (no administrator rights):
+
+- The sign-in command `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `skillhook`, runs `skillhook service start`. A window can flash at sign-in.
+- That starts a supervisor without a window. It runs `serve --dir <home>` and starts it again 5 s after it exits, or later (up to 60 s) when it keeps failing. Output is appended to `service.log`.
+- `%LOCALAPPDATA%\skillhook\service.json` names the home it serves.
+- While a `skillhook serve` you started by hand serves the same home, the service waits and takes over when that one stops.
+- It runs only while you are signed in, and not while the computer sleeps. `PATH` is the one of your Windows session, not one fixed at install.
+
 Requirements and caveats:
 
 - A user has one skillhook service. When the installed one serves another home, `install`, `restart` and `uninstall` (and the MCP `service` tool) change nothing, exit 1 and name that home; `skillhook service status` shows it as `home`. `skillhook service install --force` replaces it. Run a second home with `skillhook serve --dir <home>` on its own port.
@@ -322,10 +330,11 @@ late event-loop timer. Missing readings are ignored. The strongest constraint se
 | Target | Load per CPU | CPU busy | Memory available | Event-loop delay in the last 30 seconds |
 |---|---|---|---|---|
 | Half the ceiling | ≥ 1.5 | ≥ 95% | < 15% | |
-| Quarter of the ceiling | ≥ 2.5 | | < 10% | ≥ 2 seconds |
-| One job | ≥ 4 | | < 5% | ≥ 10 seconds |
+| Quarter of the ceiling | | | < 10% | ≥ 2 seconds |
+| One job | | | < 5% | ≥ 10 seconds |
 
-Fractions round up. A reduction never interrupts a running job. New work stays queued until there
+Load and CPU use never take more than half the ceiling. They count every process on the host, so CI and
+builds raise them while agents mostly wait on the network. Fractions round up. A reduction never interrupts a running job. New work stays queued until there
 is room. The daemon adds back at most one slot every 15 seconds and wakes queued work as slots
 return. When every slot is taken, three short lanes stay open beyond the limit and beyond
 `concurrency`, one job in each. One takes a `shell` job, so relays and host guards keep running
@@ -353,7 +362,7 @@ processor first. CI runners on the same machine do not: give their service `Nice
 | `disk` | under 85% used and at least 20 GiB free | at least 85% used | at least 90% used or under 20 GiB free (`skip` when it cannot be read) |
 | `memory` (macOS, Linux) | the swap in use, beside the RAM, and the three processes holding the most memory | swap of 20 % of the RAM or more (and over 2 GiB); on Linux half the swap; on macOS less than 20 % free (`kern.memorystatus_level`) | swap of 40 % of the RAM or more; on Linux 90 % of the swap or less than 5 % of memory available; on macOS less than 10 % free. The host pages, which stalls the server and every job; the hint names the usual fix (restart the process holding the most, such as a system daemon that grew for days). macOS adds swap as it needs it, so only Linux is judged by how full the swap is |
 | `job capacity` (inside `serve`) | configured concurrency available | temporary reduction under host pressure or gradual recovery | — |
-| `responsiveness` (inside `serve`) | the server's event loop never waited 2 s or more in the last hour | stalls shorter than 10 s | a stall of 10 s or more: webhooks waited longer than senders such as GitHub wait, and schedules fired late. Each stall is also a `server was blocked` line in the log. Its `cpu_ms` is the CPU time skillhook used meanwhile: far below `ms`, skillhook was waiting for the machine; near it, skillhook was computing. Skillhook Cloud raises a `health_failing` alert on it |
+| `responsiveness` (inside `serve`) | the server's event loop never waited 2 s or more in the last hour | stalls shorter than 10 s | a stall of 10 s or more: webhooks waited longer than senders such as GitHub wait, and schedules fired late. Each stall is also a `server was blocked` line in the log. Its `cpu_ms` is the CPU time skillhook used meanwhile: far below `ms`, skillhook was waiting for the machine; near it, skillhook was computing. `during` names up to three things it was doing, with their milliseconds; it is absent when none of the named work took 100 ms. Skillhook Cloud raises a `health_failing` alert on it |
 | `version` | this is the latest skillhook | a newer version is on npm (hint: `skillhook update --install`) | (`skip` when the check is disabled or the registry does not answer) |
 | `home` / `config` | home exists and `skillhook.json` parses (or defaults apply) | | home missing; invalid config |
 | `secrets` | `.env` has mode 600 | `.env` missing or another mode | |

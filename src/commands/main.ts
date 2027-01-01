@@ -48,7 +48,7 @@ Setup
   accounts [list|show|usage|check|add|login|logout|default|discover|exec|remove …]   Several Claude / Codex logins: state, plan, usage left, what needs attention
   clis [list|install|update|login|logout <cli>]   The CLIs of GitHub, Vercel, Supabase, Stripe, Sentry, …: installed, version, signed in as; install and sign in
   serve [--port N] [--host H] [--log-level L] [--pretty]   Run the webhook server in the foreground
-  service install [--force]|uninstall|status|restart|logs [--lines N] [--follow]   Run the server at login (launchd / systemd --user)
+  service install [--force]|uninstall|status|restart|logs [--lines N] [--follow]   Run the server at login (launchd / systemd --user / Windows sign-in)
   expose tailscale [--serve] [--port N] | status | off     Permanent HTTPS URL via Tailscale Funnel (or tailnet-only Serve)
   expose cloudflare | ngrok                                Recipes for other tunnels
   url [skill] [--public|--local]                           Print webhook URLs

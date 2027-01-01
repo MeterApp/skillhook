@@ -11,6 +11,7 @@ import type { JobAnswer, JobProgress, JobQuestion } from "./progress.js";
 import type { FailureKind, JobFailure } from "./runners/failure.js";
 import { jobOutcome, type JobOutcome, type JobResponse } from "./response.js";
 import { ensureDir, nowIso, readJsonFileOr, truncate, writeJsonFile } from "./util.js";
+import { syncWork } from "./sync-work.js";
 
 export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "timed_out" | "cancelled" | "interrupted";
 export const TERMINAL_STATUSES: JobStatus[] = ["succeeded", "failed", "timed_out", "cancelled", "interrupted"];
@@ -86,6 +87,8 @@ export interface JobRecord {
   question?: JobQuestion;
   /** The answer a person gave. */
   answer?: JobAnswer;
+  /** For `trigger: resume`: the answer this run was given and failed to carry out. The job then waits for a person again (`question`). */
+  unused_answer?: JobAnswer;
   /** For `trigger: resume`: the job whose question was answered and whose session this run continues. */
   resume_of?: string;
   /** For `trigger: resume`: the session this run continues (absent when the original had none: the skill then ran afresh with the answer). */
@@ -287,6 +290,7 @@ export class JobStore {
   }
 
   create(input: CreateJobInput): JobRecord {
+    using _work = syncWork("job create");
     const id = input.id ?? newJobId();
     const paths = this.pathsFor(id);
     mkdirSync(paths.dir, { recursive: true });
@@ -354,13 +358,17 @@ export class JobStore {
   }
 
   update(id: string, patch: Partial<JobRecord>): JobRecord {
+    using _work = syncWork("job update");
     const current = this.require(id);
     const next: JobRecord = { ...current, ...patch };
     if (typeof patch.result === "string") {
       writeFileSync(this.pathsFor(id).result, `${patch.result}\n`, { mode: 0o600 });
       next.result = truncate(patch.result, RESULT_INLINE_MAX);
     }
-    if (current.status !== next.status && isTerminal(next.status)) separateResumeDecision(next, true);
+    if (current.status !== next.status && isTerminal(next.status)) {
+      separateResumeDecision(next, true);
+      returnUnusedAnswer(next);
+    }
     for (const key of Object.keys(next) as (keyof JobRecord)[]) if (next[key] === undefined) delete next[key];
     writeJsonFile(this.pathsFor(id).job, next);
     this.rememberResume(next);
@@ -372,6 +380,7 @@ export class JobStore {
   }
 
   readArtifact(id: string, artifact: JobArtifact, maxBytes = 512 * 1024): string | undefined {
+    using _work = syncWork("job artifact read");
     const file = this.pathsFor(id)[artifact];
     if (!existsSync(file)) return undefined;
     const size = statSync(file).size;
@@ -418,6 +427,7 @@ export class JobStore {
 
   /** Newest first, with a cursor. Ids encode their creation time, so `since`/`until`/`after` are decided before a `job.json` is read. */
   listPage(filter: JobFilter = {}): JobPage {
+    using _work = syncWork("job list");
     const limit = Math.max(1, filter.limit ?? 50);
     const matches = jobMatcher(filter);
     const out: JobRecord[] = [];
@@ -449,6 +459,7 @@ export class JobStore {
 
   /** The ids (newest first) inside the filter's cursor and time bounds, compared at the whole seconds ids encode. */
   private idsWithin(filter: JobFilter, ids = this.ids()): string[] {
+    using _work = syncWork("job list");
     const since = wholeSecond(filter.since);
     const until = wholeSecond(filter.until);
     return ids.filter((id) => {
@@ -508,6 +519,7 @@ export class JobStore {
   }
 
   private saveDeliveries(): void {
+    using _work = syncWork("delivery index save");
     if (this.deliveries) writeJsonFile(this.deliveriesFile, this.deliveries);
   }
 
@@ -538,6 +550,7 @@ export class JobStore {
 
   /** Deletes the oldest finished jobs beyond `max_jobs`. Returns how many were removed. */
   prune(keep = this.options.maxJobs): number {
+    using _work = syncWork("job prune");
     const ids = this.ids();
     if (ids.length <= keep) return 0;
     // Creating a resume can prune its now-answered parent before answerJob links
@@ -616,6 +629,27 @@ function separateResumeDecision(job: JobRecord, finishing = false): void {
   if (!finishing && !(job.finished_at && at < Date.parse(job.finished_at))) return;
   delete job.answer;
   if (job.question && Date.parse(job.question.asked_at) <= at) delete job.question;
+}
+
+/**
+ * A resume that ends without finishing leaves its answer unused, while the job that asked already counts as answered.
+ * Ask the person again on the failed resume and keep what they said. Nothing runs by itself: the run may have acted
+ * before it failed. A cancelled run was stopped by a person, and pending follow-ups already continue the session.
+ */
+function returnUnusedAnswer(job: JobRecord): void {
+  if (!job.resume_of || !job.answer || job.answer.follow_up || job.closed || job.resolved_by || job.follow_ups?.length) return;
+  if (job.status !== "failed" && job.status !== "timed_out" && job.status !== "interrupted") return;
+  const at = Date.parse(job.answer.at);
+  // An answer given while this run was working reached the agent; only the inherited one is unused.
+  if (!(at <= Date.parse(job.created_at))) return;
+  if (job.question && !(Date.parse(job.question.asked_at) <= at)) return;
+  const { wait_until: _wait, answered_at: _answered, context, ...asked } = job.question ?? { id: "", text: "The run that carried your answer failed. What should happen now?", asked_at: "" };
+  const why = job.failure?.kind ?? job.status;
+  const given = job.answer.option && job.answer.option !== job.answer.text ? `${job.answer.option}: ${job.answer.text}` : job.answer.text;
+  const note = `Your earlier answer was not confirmed as carried out: the run that received it ended (${why}). It may have done part of the work, so check before you answer again. Earlier answer: ${truncate(given, 2000)}`;
+  job.unused_answer = job.answer;
+  job.question = { ...asked, id: `unused-${job.id}`, context: context && !context.startsWith("Your earlier answer was not confirmed") ? `${note}\n\n${context}` : note, asked_at: job.finished_at ?? nowIso() };
+  delete job.answer;
 }
 
 /** A person's turn: the agent asked something nobody answered yet, or it finished saying a person must act and nobody answered or resumed it since. */

@@ -423,6 +423,8 @@ A person answers with `skillhook jobs answer <id> "<answer>" [--option X] [--by 
 - **Live**: the job is still running and waiting; the answer reaches the blocked `ask` call and the agent continues in the same session (`delivered: live`).
 - **Resumed**: the job already ended (the wait timed out, or the agent finished with `needs_human` without asking). A new job with `trigger: resume` continues the agent's session: Claude Code runs `claude -p --resume <session_id>`, Codex `codex exec resume <thread_id>`, in the same working directory, with a prompt that is only the question and the answer in a `<human_answer>` block. The original job records `resolved_by`, the new one `resume_of`, `resume` (the session) and the `question`/`answer` (`delivered: resumed`, `resume_job_id`). Without a session to reopen (a shell run, a crash before the id was captured) the skill runs afresh with the answer appended to the normal prompt and `runner_reason` says so. `--no-resume` / `resume: never` only records the answer.
 
+When a resumed run fails, times out or is interrupted, its answer may not have been carried out. That run then waits for a person with the same question and choices, and `unused_answer` keeps what was said. skillhook does not run it again by itself, because it may have done part of the work. A new answer continues the same session on the same account; close the job if nothing is left to do. A cancelled run does not ask again.
+
 A run that ends with its question unanswered and nothing reported counts as `needs_human`: a person can answer it later and the session continues from there.
 
 ```yaml

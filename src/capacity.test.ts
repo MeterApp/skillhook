@@ -21,8 +21,6 @@ describe("host capacity", () => {
     expect(capacityTarget(policy, { load_per_cpu: 1.49, cpu_busy_percent: 94, memory_available_percent: 15 }).limit).toBe(8);
     expect(capacityTarget(policy, { cpu_busy_percent: 95 })).toMatchObject({ limit: 4, reason: "cpu" });
     expect(capacityTarget(policy, { load_per_cpu: 1.5 })).toMatchObject({ limit: 4, reason: "load" });
-    expect(capacityTarget(policy, { load_per_cpu: 2.5 }).limit).toBe(2);
-    expect(capacityTarget(policy, { load_per_cpu: 860 / 14, memory_available_percent: 88 })).toMatchObject({ limit: 1, reason: "load" });
     expect(capacityTarget(policy, { memory_available_percent: 14 }).limit).toBe(4);
     expect(capacityTarget(policy, { cpu_busy_percent: 100, memory_available_percent: 9 })).toMatchObject({ limit: 2, reason: "memory" });
     expect(capacityTarget(policy, { memory_available_percent: 4 }).limit).toBe(1);
@@ -32,6 +30,16 @@ describe("host capacity", () => {
     expect(capacityTarget(policy, { memory_available_percent: -1, load_per_cpu: NaN }).limit).toBe(8);
   });
 
+  it("never takes more than half the slots for load alone, however high", () => {
+    for (const load_per_cpu of [1.5, 2.5, 4, 860 / 14]) {
+      expect(capacityTarget(policy, { load_per_cpu, cpu_busy_percent: 100, memory_available_percent: 88 })).toMatchObject({ limit: 4, reason: "load" });
+    }
+    expect(capacityTarget({ ...policy, concurrency: 2 }, { load_per_cpu: 60 }).limit).toBe(1);
+    expect(capacityTarget(policy, { load_per_cpu: 60, recent_stall_ms: 2_000 })).toMatchObject({ limit: 2, reason: "stall" });
+    expect(capacityTarget(policy, { load_per_cpu: 60, recent_stall_ms: 10_000 })).toMatchObject({ limit: 1, reason: "stall" });
+    expect(capacityTarget(policy, { load_per_cpu: 60, memory_available_percent: 4 })).toMatchObject({ limit: 1, reason: "memory" });
+  });
+
   it("cuts immediately and ramps back gradually even when timer callbacks were delayed", () => {
     const controller = new CapacityController();
     expect(controller.update(policy, {}, 0).limit).toBe(8);
@@ -39,19 +47,19 @@ describe("host capacity", () => {
     expect(controller.update(policy, {}, 15_999)).toMatchObject({ limit: 1, reason: "recovering" });
     expect(controller.update(policy, {}, 16_000).limit).toBe(2);
     expect(controller.update(policy, {}, 200_000).limit).toBe(3);
-    expect(controller.update(policy, { load_per_cpu: 3 }, 200_001).limit).toBe(2);
-    expect(controller.update(policy, { load_per_cpu: 3 }, 240_000).limit).toBe(2);
+    expect(controller.update(policy, { recent_stall_ms: 3_000 }, 200_001).limit).toBe(2);
+    expect(controller.update(policy, { recent_stall_ms: 3_000 }, 240_000).limit).toBe(2);
     expect(controller.update(policy, {}, 250_000).limit).toBe(2);
     expect(controller.update(policy, {}, 255_000).limit).toBe(3);
     expect(controller.update({ ...policy, concurrency: 2 }, {}, 255_001).limit).toBe(2);
     expect(controller.update({ ...policy, concurrency_mode: "fixed" }, { recent_stall_ms: 60_000 }, 255_002)).toEqual({ mode: "fixed", limit: 8, ceiling: 8, reason: "configured" });
-    expect(controller.update(policy, { load_per_cpu: 80 }, 255_003).limit).toBe(1);
+    expect(controller.update(policy, { load_per_cpu: 80 }, 255_003).limit).toBe(4);
   });
 
   it("bounds concurrent background probes under pressure and preserves result order", async () => {
     let running = 0;
     let peak = 0;
-    const rows = await mapProbes([1, 2, 3, 4], capacityTarget(policy, { load_per_cpu: 3 }), async (value) => {
+    const rows = await mapProbes([1, 2, 3, 4], capacityTarget(policy, { recent_stall_ms: 3_000 }), async (value) => {
       running++;
       peak = Math.max(peak, running);
       if (value % 2) await new Promise<void>((resolve) => setImmediate(resolve));

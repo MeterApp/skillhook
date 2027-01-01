@@ -25,12 +25,13 @@ import { researchContext } from "./cloud/research.js";
 import { poolAllowed, projectName, resolveProject } from "./follow-up.js";
 import { prepareRun, resolveRunSettings } from "./run.js";
 import { buildRunEnv, claudeConfigDir } from "./runners/env.js";
-import { classifyFailure, type FailureKind, type FallbackTrigger, type JobFailure } from "./runners/failure.js";
+import { classifyFailure, outsideStopSignal, type FailureKind, type FallbackTrigger, type JobFailure } from "./runners/failure.js";
 import type { RunnerOutcome, StreamState } from "./runners/index.js";
 import { lastLines } from "./runners/types.js";
 import type { SkillRegistry } from "./registry.js";
 import { loadAdhocSkill, type Skill } from "./skills.js";
 import { errorMessage, nowIso, tail, truncate, writeJsonFile } from "./util.js";
+import { syncWork } from "./sync-work.js";
 
 export interface QueueDeps {
   store: JobStore;
@@ -454,6 +455,7 @@ export class JobQueue extends EventEmitter {
   }
 
   private tick(): void {
+    using _work = syncWork("queue dispatch");
     if (this.stopping || this.dispatchPaused || !this.queued.length) return;
     const opening = this.opening();
     // Resolve each skill at most once per turn. A saturated skill needs no
@@ -570,6 +572,7 @@ export class JobQueue extends EventEmitter {
 
   /** Turns the new lines of a running job's `progress.jsonl` into record updates and `job.*` events. */
   private readProgress(running: Running): void {
+    using _work = syncWork("job progress");
     if (running.job.status !== "running") return;
     const dir = this.deps.store.pathsFor(running.job.id).dir;
     let read: ReturnType<typeof readTimeline>;
@@ -631,6 +634,7 @@ export class JobQueue extends EventEmitter {
   }
 
   private finish(job: JobRecord, patch: Partial<JobRecord>): void {
+    using _work = syncWork("job finish");
     const trace = this.running.get(job.id)?.trace;
     if (trace) {
       this.resources.unwatch(trace);
@@ -1355,9 +1359,12 @@ export class JobQueue extends EventEmitter {
       outcome = { ok: false, error: `failed to parse runner output: ${errorMessage(error)}` };
     }
     const status: JobStatus = running.timedOut ? "timed_out" : running.cancelled ? (this.stopping ? "interrupted" : "cancelled") : outcome.ok ? "succeeded" : "failed";
+    const reported = Boolean(state.resultEvent) || Boolean(state.failed);
+    // The last output of a run that was killed is whatever it happened to be writing: it explains nothing.
+    const stoppedBy = status === "failed" ? outsideStopSignal({ runner: runner.name, exitCode: exit.code, signal: exit.signal, reported }) : undefined;
     const error =
-      status === "timed_out" ? `timed out after ${ctx.timeoutSeconds}s` : status === "cancelled" ? "cancelled" : status === "interrupted" ? "server shut down while the job was running" : outcome.error;
-    const failure = status === "failed" || status === "timed_out" ? classifyFailure({ status, error, exitCode: exit.code, signal: exit.signal, resultEvent: state.resultEvent, stderr: lastLines(stderr, 5), reported: Boolean(state.resultEvent) || Boolean(state.failed) }) : undefined;
+      stoppedBy ? `${runner.name} was stopped by ${stoppedBy} from outside skillhook` : status === "timed_out" ? `timed out after ${ctx.timeoutSeconds}s` : status === "cancelled" ? "cancelled" : status === "interrupted" ? "server shut down while the job was running" : outcome.error;
+    const failure = status === "failed" || status === "timed_out" ? classifyFailure({ status, error, exitCode: exit.code, signal: exit.signal, resultEvent: state.resultEvent, stderr: stoppedBy ? undefined : lastLines(stderr, 5), reported }) : undefined;
     const sessionId = outcome.sessionId ?? state.sessionId ?? running.job.session_id;
     // A structured answer becomes response.json too, so the artifact exists whichever way the agent reported.
     if (outcome.structuredOutput !== undefined && !existsSync(paths.response)) {

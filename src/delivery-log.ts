@@ -12,6 +12,7 @@ import { newJobId } from "./ids.js";
 import type { JobStore } from "./jobs.js";
 import type { BodyKind } from "./payload.js";
 import { ensureDir, isPlainObject } from "./util.js";
+import { syncWork } from "./sync-work.js";
 
 export type DeliveryOutcome = "accepted" | "duplicate" | "in_flight" | "skipped" | "rejected" | "challenge" | "error";
 export const DELIVERY_OUTCOMES: DeliveryOutcome[] = ["accepted", "duplicate", "in_flight", "skipped", "rejected", "challenge", "error"];
@@ -212,6 +213,7 @@ export class DeliveryLog {
 
   /** Keeps the newest `keep` records, rewrites the file atomically and deletes the bodies of dropped records. Returns how many were dropped. */
   compact(keep = this.options().max): number {
+    using _work = syncWork("delivery log rewrite");
     const records = this.load();
     const dropped = records.length > keep ? records.splice(0, records.length - keep) : [];
     ensureDir(this.dir);
