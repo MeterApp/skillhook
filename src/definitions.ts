@@ -148,9 +148,17 @@ export function listDefinitionFiles(dir: string): string[] {
   return out;
 }
 
+/** The last `skillhook.yaml` parsed for `hookYaml`. A project's hooks are collected one after the other, and parsing a large file again for each of them held the event loop for seconds. */
+let lastProjectFile: { text: string; raw: unknown } | undefined;
+
+function parseProjectText(text: string): unknown {
+  if (lastProjectFile?.text !== text) lastProjectFile = { text, raw: YAML.parse(text) as unknown };
+  return lastProjectFile.raw;
+}
+
 /** A hook's own part of its `skillhook.yaml`: the file-level `claude:` block and the hook under its name, as canonical YAML. */
 export function hookYaml(projectFileText: string, name: string): string {
-  const raw = YAML.parse(projectFileText) as unknown;
+  const raw = parseProjectText(projectFileText);
   const file = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   const hooks = file.hooks && typeof file.hooks === "object" && !Array.isArray(file.hooks) ? (file.hooks as Record<string, unknown>) : {};
   return YAML.stringify({ ...(file.claude !== undefined ? { claude: file.claude } : {}), hooks: { [name]: hooks[name] ?? {} } });

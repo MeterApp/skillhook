@@ -1,6 +1,7 @@
 import { mkdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import YAML from "yaml";
 import { buildDefinition, collectDefinition, DEFINITION_LIMITS, DefinitionCache, definitionDigest, hookYaml, listDefinitionFiles, sha256Hex } from "./definitions.js";
 import { SkillRegistry } from "./registry.js";
 import { tempHome, writeSkill } from "./test-support/helpers.js";
@@ -86,6 +87,25 @@ describe("skill definitions", () => {
     expect(hookYaml("hooks: {}\n", "missing")).toBe("hooks:\n  missing: {}\n");
     // Hooks that are not valid YAML mappings still hash (the loader reports the error separately).
     expect(hookYaml("- a\n- b\n", "x")).toBe("hooks:\n  x: {}\n");
+  });
+
+  it("parses a skillhook.yaml once for all its hooks, and again when its text changes", () => {
+    const paths = tempHome();
+    const repo = path.join(paths.home, "repo");
+    mkdirSync(repo, { recursive: true });
+    const yaml = (run: string) => `hooks:\n${Array.from({ length: 30 }, (_, i) => `  hook-${i}:\n    run: ${run} ${i}\n`).join("")}`;
+    writeFileSync(path.join(repo, "skillhook.yaml"), yaml("./a.sh"));
+    const parse = vi.spyOn(YAML, "parse");
+    try {
+      const { skills } = new SkillRegistry(paths.skillsDir, { projects: () => [repo] }).list();
+      expect(skills).toHaveLength(30);
+      expect(new Set(skills.map((skill) => skill.definition?.sha256)).size).toBe(30);
+      expect(parse.mock.calls.length).toBeLessThanOrEqual(2); // the loader, then the definitions
+    } finally {
+      parse.mockRestore();
+    }
+    expect(hookYaml(yaml("./a.sh"), "hook-1")).toContain("./a.sh 1");
+    expect(hookYaml(yaml("./b.sh"), "hook-1")).toContain("./b.sh 1");
   });
 
   it("recomputes a summary only when a file of the definition changed", () => {
