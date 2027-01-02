@@ -4,6 +4,8 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+## 0.33.1 (2027-01-02)
+
 - The server no longer stops for seconds at every health report (every ten minutes) when a linked repository has many hooks. It parsed the whole `skillhook.yaml` again for each hook; now it parses it once. On a machine with 223 skills and hooks that was about 3 s each time, and each stall also cut the job slots to one or two for a while.
 
 ## 0.33.0 (2027-01-01)
