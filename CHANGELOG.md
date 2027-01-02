@@ -5,6 +5,7 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 ## Unreleased
 
 - The server no longer stops for seconds at every health report (every ten minutes) when a linked repository has many hooks. It parsed the whole `skillhook.yaml` again for each hook; now it parses it once. On a machine with 223 skills and hooks that was about 3 s each time, and each stall also cut the job slots to one or two for a while.
+- A paired machine now reports jobs started with `skillhook run` to Skillhook Cloud when they finish, within one snapshot interval. They run outside the server, so their results and their questions for a person never reached the dashboard or the inbox.
 
 ## 0.33.0 (2027-01-01)
 
