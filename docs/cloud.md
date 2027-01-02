@@ -412,6 +412,8 @@ Allow-list only: `secret.set` (a value sealed to this machine's key).
 
 Restart recovery replays retained `interrupted` jobs as durable `job.finished` events on each new cloud-link session, including when recovery happened before pairing or a crash prevented the original publication. Events use the normal redaction and retry path. Duplicate terminal records are safe.
 
+A job started with `skillhook run` runs in its own process, so the link reads it from disk: it is sent as `job.finished` with the first snapshot after it ends. One that ended while no server ran is sent at the next connection only when it waits for a person.
+
 ## Research before a run
 
 On a paired machine the Claude and Codex guardrails ask improvement agents to check past results by topic, register their plan, link the PR and confirm production before recording a release. This covers project hooks, standalone skills, scheduled work, prompts and resumes. It grants no new permissions. Routine work and incident mitigation can continue when evidence is unavailable. Shell commands receive no research instructions.

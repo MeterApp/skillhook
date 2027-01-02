@@ -387,6 +387,32 @@ describe("CloudLink", () => {
     await waitUntil(() => link.status().outbox_depth === 0);
   });
 
+  it("reports jobs another process ran: a waiting one at connect, a later one once it ends, each once", async () => {
+    const { fake, link, store, config } = await setup();
+    config.cloud.snapshot_interval_seconds = 0.05;
+    const cli = () => store.create({ skill: "hello", trigger: "cli", runner: "claude", source: { ip: "127.0.0.1", method: "LOCAL", path: "/hooks/hello", content_type: "application/json" }, event: event("hello") });
+    const finished = (id: string) => fake.requests.flatMap((r) => r.events).filter((e) => e.type === "job.finished" && (e.data as { job: { id: string } }).job.id === id);
+    const waiting = cli();
+    store.update(waiting.id, { status: "succeeded", outcome: "needs_human", finished_at: new Date().toISOString() });
+    const done = cli();
+    store.update(done.id, { status: "succeeded", outcome: "completed", finished_at: new Date().toISOString() });
+    const running = cli();
+    store.update(running.id, { status: "running" });
+    await sleep(1_100); // ids and the scan's cutoff have whole seconds
+    link.start();
+    await fake.waitFor(() => finished(waiting.id).length > 0);
+    const later = cli();
+    await sleep(150);
+    expect(finished(running.id)).toHaveLength(0);
+    for (const job of [running, later]) store.update(job.id, { status: "succeeded", outcome: "completed", result: SECRET, finished_at: new Date().toISOString() });
+    link.wake();
+    await fake.waitFor(() => finished(running.id).length > 0 && finished(later.id).length > 0);
+    expect(finished(later.id)[0]!.data).toMatchObject({ job: { status: "succeeded", trigger: "cli", result: "[redacted]" } });
+    await sleep(150);
+    expect(new Set(finished(running.id).map((e) => e.id)).size).toBe(1);
+    expect(finished(done.id)).toHaveLength(0);
+  });
+
   it("keeps recovered terminal events durable across an unacknowledged link restart", async () => {
     const { fake, link, store, paths, config, registry, secrets } = await setup();
     const job = newJob(store);

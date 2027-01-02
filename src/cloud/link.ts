@@ -12,7 +12,7 @@ import { readDeliveryBody, type DeliveryLog } from "../delivery-log.js";
 import { upsertEnvVar, type Secrets } from "../env.js";
 import type { EventMap, Events, EventType, SkillhookEvent } from "../events.js";
 import { claudeLoginFallback, type HealthCache } from "../health.js";
-import { isTerminal, type JobRecord, type JobStore } from "../jobs.js";
+import { isTerminal, isWaitingForHuman, type JobRecord, type JobStore } from "../jobs.js";
 import type { Logger } from "../logger.js";
 import type { Paths } from "../paths.js";
 import type { ReadinessCache } from "../readiness.js";
@@ -197,6 +197,9 @@ export class CloudLink {
   private heartbeatAt = 0;
   private refreshSocket = false;
   private needsStartEvent = true;
+  /** Jobs `skillhook run` started in its own process, not finished when last read, and how far new ones were looked for. */
+  private readonly cliJobs = new Set<string>();
+  private cliJobsSeenTo = nowIso();
   private loopDone?: Promise<void>;
 
   constructor(private readonly deps: CloudLinkDeps) {
@@ -718,6 +721,27 @@ export class CloudLink {
     return this.backoffMs();
   }
 
+  /**
+   * `skillhook run` runs a job in its own process, whose events this server never hears, so its result and its question
+   * would stay on this machine. Reads only the jobs created since the last look and the ones still running then.
+   */
+  private async reportCliJobs(machineId: string): Promise<void> {
+    const since = this.cliJobsSeenTo;
+    this.cliJobsSeenTo = nowIso();
+    try {
+      for await (const job of this.deps.store.scanRecent(since)) if (job.trigger === "cli") this.cliJobs.add(job.id);
+    } catch (error) {
+      this.cliJobsSeenTo = since;
+      this.deps.logger.warn("could not look for jobs started in a terminal", { error: errorMessage(error) });
+    }
+    for (const id of this.cliJobs) {
+      const job = this.deps.store.get(id);
+      if (job && !isTerminal(job.status)) continue;
+      this.cliJobs.delete(id);
+      if (job) this.outbox.append(machineId, "job.finished", this.prepare({ type: "job.finished", seq: 0, at: nowIso(), data: { job } }));
+    }
+  }
+
   /** One request to the cloud; returns how long to wait before the next. */
   private async sync(options: { wait: boolean; timeoutMs: number }): Promise<number> {
     const cloud = this.deps.config.cloud;
@@ -730,8 +754,11 @@ export class CloudLink {
       // Recovery may have happened before the link subscribed, or a previous process may have died between
       // updating job.json and spooling the event. Replay retained interruptions on each new link session.
       // The durable outbox retries until acknowledged; a duplicate terminal record is safe to project.
+      // So does a question a `skillhook run` job asked while no server ran: nobody else would hear of it.
+      this.cliJobsSeenTo = nowIso();
       for await (const job of this.deps.store.scanRecent()) {
-        if (job?.status === "interrupted") this.outbox.append(machineId, "job.finished", this.prepare({ type: "job.finished", seq: 0, at: nowIso(), data: { job } }));
+        if (job?.trigger === "cli" && !isTerminal(job.status)) this.cliJobs.add(job.id);
+        if (job?.status === "interrupted" || (job?.trigger === "cli" && isTerminal(job.status) && isWaitingForHuman(job))) this.outbox.append(machineId, "job.finished", this.prepare({ type: "job.finished", seq: 0, at: nowIso(), data: { job } }));
       }
       this.needsStartEvent = false;
       // Nothing else checks the runners until a job starts; their first readiness becomes runners.changed events, which
@@ -770,6 +797,7 @@ export class CloudLink {
     }
     // Gather snapshot stats before sampling the outbox. Local events and
     // socket work continue while the filesystem reads are in progress.
+    if (snapshotDue) await this.reportCliJobs(machineId);
     const snapshot = snapshotDue ? await this.snapshot() : undefined;
     // Read receipts before sampling the live outbox. A wake during this
     // asynchronous read must be part of the request about to go out.
