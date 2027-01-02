@@ -4,6 +4,8 @@ All notable changes to skillhook, newest first. The format follows [Keep a Chang
 
 ## Unreleased
 
+- The server no longer stops for seconds at every health report (every ten minutes) when a linked repository has many hooks. It parsed the whole `skillhook.yaml` again for each hook; now it parses it once. On a machine with 223 skills and hooks that was about 3 s each time, and each stall also cut the job slots to one or two for a while.
+
 ## 0.33.0 (2027-01-01)
 
 - `skillhook service install` works on Windows. The server runs without a window, so closing the terminal no longer stops it. It starts when you sign in and again when it exits. It needs no administrator rights and stops when you sign out. `status`, `restart`, `logs` and `uninstall` work as on macOS and Linux. It replaces the `skillhook` sign-in command you may have added by hand.
